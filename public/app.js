@@ -269,14 +269,10 @@ async function animate(v) {
     shout('');
   }
   if (v.phase !== 'playing') {
-    if (ev.leftovers) {
-      shout(`<div>باقي الأرض (${papers(ev.leftovers.count)}) لآخر واحد أخذ: ${esc(v.seats[ev.leftovers.seat].name)}</div>`);
-      await sleep(2600);
-    }
     if (ev.final && Number.isInteger(ev.lastTaker) && v.seats[ev.lastTaker]) {
       shout(`<div>آخر شيلة: <strong>3 نقاط</strong> لـ ${esc(v.seats[ev.lastTaker].name)} 🏆</div>`);
       await sleep(3000);
-    } else if (!ev.leftovers) {
+    } else {
       await sleep(500);
     }
     shout('');
