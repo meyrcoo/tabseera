@@ -144,9 +144,8 @@ function onMessage(m, swapped) {
   } else if (m.t === 'state') {
     if (m.closeIn != null) m.closeAt = Date.now() + m.closeIn;
     if (inRoom) {
-      // أثناء الحركة نحتفظ بأحدث لقطة فقط؛ لا نعرض أدوارًا قديمة متراكمة.
-      if (busy) queue.splice(0, queue.length, m);
-      else queue.push(m);
+      // طابور FIFO مثل النسخة القديمة: لا نحذف تحديثات اللعب أثناء تنفيذ الحركة.
+      queue.push(m);
       drain();
     }
   } else if (m.t === 'chatlog') setChat(m.list, again);

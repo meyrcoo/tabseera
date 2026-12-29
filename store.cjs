@@ -128,9 +128,36 @@ class RedisStore {
   }
 
   static connect(url) {
+    if (!url || !/^rediss?:\/\//i.test(url)) {
+      throw new Error('REDIS_URL must be a redis:// or rediss:// connection URL');
+    }
+
     const Redis = require('ioredis');
-    const make = () => new Redis(url, { maxRetriesPerRequest: 4, connectTimeout: 8000 });
-    return new RedisStore(make(), make());
+    const options = {
+      // Upstash TCP connections can be reset briefly. Keep the command queued
+      // while ioredis reconnects instead of failing after four attempts.
+      maxRetriesPerRequest: null,
+      enableOfflineQueue: true,
+      connectTimeout: 15000,
+      keepAlive: 10000,
+      noDelay: true,
+      retryStrategy(times) {
+        return Math.min(250 * Math.max(1, times), 3000);
+      },
+      reconnectOnError(err) {
+        return /READONLY|ECONNRESET|ETIMEDOUT|EPIPE/i.test(err.message);
+      },
+    };
+
+    const make = (role) => {
+      const client = new Redis(url, options);
+      client.on('ready', () => console.info(`redis ${role}: ready`));
+      client.on('reconnecting', (delay) => console.warn(`redis ${role}: reconnecting in ${delay}ms`));
+      client.on('end', () => console.warn(`redis ${role}: connection ended`));
+      return client;
+    };
+
+    return new RedisStore(make('commands'), make('pubsub'));
   }
 
   async load(code) {

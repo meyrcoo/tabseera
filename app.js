@@ -144,9 +144,8 @@ function onMessage(m, swapped) {
   } else if (m.t === 'state') {
     if (m.closeIn != null) m.closeAt = Date.now() + m.closeIn;
     if (inRoom) {
-      // أثناء الحركة نحتفظ بأحدث لقطة فقط؛ لا نعرض أدوارًا قديمة متراكمة.
-      if (busy) queue.splice(0, queue.length, m);
-      else queue.push(m);
+      // طابور FIFO مثل النسخة القديمة: لا نحذف تحديثات اللعب أثناء تنفيذ الحركة.
+      queue.push(m);
       drain();
     }
   } else if (m.t === 'chatlog') setChat(m.list, again);
@@ -193,7 +192,7 @@ async function drain() {
     while (queue.length) {
       const next = queue.shift(), ev = next.ev;
     current = next;
-    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && queue.length === 0 && !document.hidden;
+    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && queue.length < 3 && !document.hidden;
     if (moves) {
       try { await animate(next); } catch (e) { console.error(e); }
       for (const el of document.querySelectorAll('.fly')) el.remove();
