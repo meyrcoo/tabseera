@@ -226,7 +226,7 @@ function beginRound(room, evType = 'start') {
 function deal(room) {
   for (let n = 0; n < 4; n++) for (const seat of room.seats) if (room.deck.length) seat.hand.push(room.deck.pop());
 }
-function finishRound(room, leftovers = null) {
+function finishRound(room, leftovers = null, finalPlay = null, revealedSeat = -1) {
   ensureRoundScores(room);
   if (room.floor.length) {
     const seat = room.lastTaker;
@@ -247,7 +247,9 @@ function finishRound(room, leftovers = null) {
   const high = Math.max(...totals); room.winners = totals.map((n, i) => n === high && n >= room.target ? i : -1).filter((i) => i >= 0);
   room.phase = room.winners.length ? 'gameEnd' : 'roundEnd';
   room.closeAt = room.phase === 'gameEnd' ? Date.now() + 10 * 60 * 1000 : null;
-  sendState(room, { type: 'end', leftovers });
+  // Keep the final card-play event attached to the round-end state so every client
+  // can animate the last card before showing the score summary.
+  sendState(room, finalPlay ? { ...finalPlay, final: true, leftovers, lastTaker: room.lastTaker } : { type: 'end', leftovers });
 }
 function play(room, seat, id) {
   if (room.phase !== 'playing' || room.turn !== seat) return;
@@ -282,7 +284,7 @@ function play(room, seat, id) {
   checkCardCounts(room);room.turn = (room.turn + 1) % room.seats.length;
   if (room.seats.every((s) => !s.hand.length)) {
     if (room.deck.length) { room.deals++; deal(room); ev.dealt = true; }
-    else { finishRound(room); return; }
+    else { finishRound(room, null, ev, seat); return; }
   }
   sendState(room, ev, seat);
   runBots(room);
