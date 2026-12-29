@@ -313,7 +313,7 @@ class RedisStore {
 
   async spend(seconds, day = today()) {
     return Number(await this.db.eval(
-      SPEND, ['tabseera:spent'], [day, seconds, day - SPENT_DAYS]
+      SPEND, ['tabseera:spent:v2'], [day, seconds, day - SPENT_DAYS]
     ));
   }
 }
