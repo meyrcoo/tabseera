@@ -1,4 +1,3 @@
-{
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -13,24 +12,36 @@ let ws, current = null, shown = null, queue = [], busy = false, sent = false, re
 let code = (new URLSearchParams(location.search).get('r') || '').toUpperCase().slice(0, 4);
 let askWatch = !!code && new URLSearchParams(location.search).has('w'); // رابط متابعة
 let watching = !!code && (store.get('tabseera:watching', 'sessionStorage') === code || store.get('tabseera:watching:' + code) === '1');
-let inRoom = false, stay = false, again = false, resuming = false;
-let motionVersion = 0;
-const motionWaiters = new Set(), activeAnimations = new Set();
-function motionSleep(ms, version = motionVersion) {
-  return new Promise((resolve) => {
-    const done = () => { clearTimeout(timer); motionWaiters.delete(done); resolve(); };
-    const timer = setTimeout(done, ms);
-    motionWaiters.add(done);
-    if (version !== motionVersion) done();
-  });
+let inRoom = false, stay = false, again = false;
+let resumePending = false, resumeOverlay = null;
+let motionEpoch = 0, cancelMotion = null;
+
+/* ---------- استعادة الجلسة بعد تحديث الصفحة ---------- */
+function showResumeOverlay(show) {
+  if (!resumeOverlay) {
+    resumeOverlay = document.createElement('div');
+    resumeOverlay.id = 'resumeOverlay';
+    resumeOverlay.setAttribute('role', 'status');
+    resumeOverlay.setAttribute('aria-live', 'polite');
+    resumeOverlay.style.cssText = 'position:fixed;inset:0;z-index:99999;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;padding:24px;background:rgba(67,48,39,.97);color:#fff3df;text-align:center;font:600 19px system-ui;';
+    resumeOverlay.innerHTML = '<span style="width:30px;height:30px;border:3px solid rgba(255,255,255,.3);border-top-color:#f3b94f;border-radius:50%;animation:tabseeraSpin .8s linear infinite"></span><span>نرجعك للقيم…</span><small style="font-size:14px;font-weight:400;opacity:.8">لحظة ونزامن أوراقك ودورك</small>';
+    const style = document.createElement('style');
+    style.textContent = '@keyframes tabseeraSpin{to{transform:rotate(360deg)}}';
+    document.head.append(style);
+    document.body.append(resumeOverlay);
+  }
+  resumeOverlay.style.display = show ? 'flex' : 'none';
 }
-function cancelMotions() {
-  motionVersion++;
-  for (const done of [...motionWaiters]) done();
-  for (const animation of [...activeAnimations]) { try { animation.cancel(); } catch {} }
-  activeAnimations.clear();
+function cancelOldMotion() {
+  motionEpoch++;
+  if (cancelMotion) { cancelMotion(); cancelMotion = null; }
+  for (const animation of document.getAnimations()) { try { animation.cancel(); } catch {} }
   document.querySelectorAll('.fly').forEach((el) => el.remove());
   shout('');
+  queue.length = 0;
+  current = null;
+  shown = null;
+  busy = false;
 }
 
 /* ---------- الاتصال ---------- */
@@ -54,7 +65,7 @@ const saveToken = (t) => {
 
 // next: اتصال جديد يجهز وراء الكواليس ويمسك مكان القديم، لأن الاستضافة تقفل كل اتصال بعد كم دقيقة
 let next = null, pending = null, outbox = [], idle = false, acted = Date.now();
-const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: myToken() ? 'hard' : 'soft', ...((watching || askWatch) && { watch: true }) });
+const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...((watching || askWatch) && { watch: true }) });
 const isOpen = () => !!ws && ws.readyState === 1;
 function connect(swap) {
   clearTimeout(connect.timer);
@@ -144,6 +155,9 @@ function forget(keepCode = '') {
   watching = false;
   if (!keepCode) askWatch = false; // رابط متابعة يبقى متابعة
   inRoom = stay = sent = idle = false;
+  resumePending = false;
+  showResumeOverlay(false);
+  cancelOldMotion();
   outbox = [];
   current = shown = null;
   queue = [];
@@ -158,13 +172,6 @@ function onMessage(m, swapped) {
   if (m.t === 'seat') {
     code = m.code;
     again = inRoom;
-    if (inRoom) {
-      // استعادة الاتصال: ألغِ أي حركة قديمة واعرض الحالة الحية بدل تشغيل سجل متأخر.
-      resuming = true;
-      queue = [];
-      current = null;
-      cancelMotions();
-    }
     inRoom = stay = true;
     watching = !!m.watch;
     saveToken(m.token);
@@ -172,8 +179,12 @@ function onMessage(m, swapped) {
   } else if (m.t === 'state') {
     if (m.closeIn != null) m.closeAt = Date.now() + m.closeIn;
     if (inRoom) {
-      if (resuming) { queue = []; m.ev = null; queue.push(m); resuming = false; }
-      else queue.push(m);
+      if (resumePending) {
+        resumePending = false;
+        showResumeOverlay(false);
+        cancelOldMotion();
+      }
+      queue.push(m);
       drain();
     }
   } else if (m.t === 'chatlog') setChat(m.list, again);
@@ -182,6 +193,7 @@ function onMessage(m, swapped) {
   else if (m.t === 'chat') onChat(m);
   else if (m.t === 'react') { if (shown) popReaction(m.seat, m.id); }
   else if (m.t === 'error') {
+    if (resumePending) { resumePending = false; showResumeOverlay(false); }
     sent = false;
     toast(m.msg);
     if (shown && shown.phase === 'playing' && !busy) renderHand(shown);
@@ -219,18 +231,20 @@ async function drain() {
   while (queue.length) {
     const next = queue.shift(), ev = next.ev;
     current = next;
+    const epoch = motionEpoch;
     const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && !document.hidden;
     if (moves) {
-      try { await animate(next); } catch (e) { console.error(e); }
+      let release;
+      const cancelled = new Promise((resolve) => { release = resolve; cancelMotion = release; });
+      try { await Promise.race([animate(next, epoch), cancelled]); } catch (e) { console.error(e); }
+      if (cancelMotion === release) cancelMotion = null;
       for (const el of document.querySelectorAll('.fly')) el.remove();
     }
-    if (current !== next) continue; // طلع من الغرفة وقت الحركة
-    // لا تعرض ملخص الجولة مباشرة بعد آخر نقلة؛ اترك وقتًا لظهور نهاية اللعب بهدوء.
+    if (epoch !== motionEpoch || current !== next) continue;
     if (shown && shown.phase === 'playing' && (next.phase === 'roundEnd' || next.phase === 'gameEnd')) {
-      await motionSleep(1800);
-      if (current !== next) continue;
+      await sleep(1800);
+      if (epoch !== motionEpoch || current !== next) continue;
     }
-    // نبّه اللاعبين عن كل متابع مرة واحدة لكل غرفة، حتى لو فصل ورجع.
     const came = next.you >= 0 && shown ? next.watchers.filter((n) => !shown.watchers.includes(n)) : [];
     if (came.length) {
       const noticeKey = `tabseera:watch-notice:${code}`;
@@ -262,26 +276,12 @@ const shout = (html) => { $('shout').innerHTML = html; };
 
 // المتصفح يجمد الحركة بالخلفية، فما ننتظرها أكثر من مدتها
 const glide = (el, frames, ms, easing) => {
-  const animation = el.animate(frames, { duration: ms, easing, fill: 'forwards' });
-  activeAnimations.add(animation);
-  return new Promise((resolve) => {
-    let timer;
-    const done = () => {
-      clearTimeout(timer);
-      activeAnimations.delete(animation);
-      animation.removeEventListener('finish', done);
-      animation.removeEventListener('cancel', done);
-      resolve();
-    };
-    timer = setTimeout(done, ms + 80);
-    animation.addEventListener('finish', done, { once: true });
-    animation.addEventListener('cancel', done, { once: true });
-  });
+  el.animate(frames, { duration: ms, easing, fill: 'forwards' });
+  return sleep(ms + 20);
 };
 
-async function animate(v) {
-  const version = motionVersion;
-  const valid = () => version === motionVersion;
+async function animate(v, epoch = motionEpoch) {
+  const active = () => epoch === motionEpoch;
   const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 650;
   // ممكن بيده ورقتين نفس الشي، فنحرك اللي ضغط عليها
   const mine = near && ($('hand').querySelector(`.played[data-card="${ev.card}"]`) || $('hand').querySelector(`[data-card="${ev.card}"]`));
@@ -296,34 +296,35 @@ async function animate(v) {
   document.body.append(fly);
   if (mine) mine.style.visibility = 'hidden';
   await glide(fly, [{ transform: `${offset(from)} scale(${near ? 1 : 0.4})` }, { transform: 'translate(6px,-4px) rotate(5deg)' }], ms, 'ease-out');
-  if (!valid()) return;
+  if (!active()) return;
   sfx('card');
 
   if (ev.takes) {
     const name = esc(v.seats[ev.seat].name);
     const under = ev.revealed.length ? `<br>المقلوب، تشوفه أنت بس:<span class="peek" role="img" aria-label="${ev.revealed.map(cardName).join('، ')}">${ev.revealed.map((c) => `<span class="card">${cardSVG(c)}</span>`).join('')}</span>` : '';
-    await motionSleep(500, version);
-    if (!valid()) return;
+    await sleep(500);
+    if (!active()) return;
     if (ev.basra) sfx('basra');
     shout(ev.basra
       ? `<div class="basra">تبسيرة<strong class="phrase${ev.phraseSpecial && !ev.firstBasra ? ' special' : ''}">${esc(ev.phrase || '')}</strong></div>`
       : `<div>${me ? 'أخذت' : name + ' أخذ'} ${papers(ev.count)}${under}</div>`);
-    await motionSleep(ev.basra ? 2600 : under ? 5000 : 1800, version);
-    if (!valid()) return;
+    await sleep(ev.basra ? 2600 : under ? 5000 : 1800);
+    if (!active()) return;
     const out = [{ opacity: 1 }, { transform: `${offset(spot(ev.seat, v).getBoundingClientRect())} scale(.25)`, opacity: 0.3 }];
     sfx('take');
     await Promise.all([fly, ...$('pile').children].map((el) => glide(el, out, ms, 'ease-in')));
-    if (!valid()) return;
+    if (!active()) return;
     shout('');
   }
   if (v.phase !== 'playing') {
     if (ev.final && Number.isInteger(ev.lastTaker) && v.seats[ev.lastTaker]) {
       shout(`<div>آخر شيلة: <strong>3 نقاط</strong> لـ ${esc(v.seats[ev.lastTaker].name)} 🏆</div>`);
-      await motionSleep(3000, version);
+      await sleep(3000);
+      if (!active()) return;
     } else {
-      await motionSleep(500, version);
+      await sleep(500);
+      if (!active()) return;
     }
-    if (!valid()) return;
     shout('');
   }
 }
@@ -691,6 +692,7 @@ $('fan').innerHTML = ['7d', 'Qs', 'Jh', 'Kc', '7s'].map((c, i) => `<div class="c
 showSound();
 showTheme();
 stay = !!(code && myToken());
+resumePending = stay;
 render();
+if (resumePending) showResumeOverlay(true);
 if (stay) connect();
-}
