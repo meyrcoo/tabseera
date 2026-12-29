@@ -46,6 +46,11 @@ function connect(swap) {
   const sock = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/ws');
   if (swap) next = sock; else ws = sock;
   sock.onopen = () => {
+    if ((watching || askWatch) && document.hidden) {
+      idle = true;
+      try { sock.close(1000, 'Watcher page hidden'); } catch {}
+      return;
+    }
     if (sock === ws) { retry = 0; toast(''); }
     const first = pending || (stay && code && myToken() ? { ...joinMe(), swap: swap ? Date.now() - acted : 0 } : null);
     pending = null;
@@ -85,14 +90,28 @@ function send(m) {
 }
 document.addEventListener('close', (e) => { if (e.target.contains($('toast'))) document.body.append($('toast')); }, true);
 const wake = () => { if (!document.hidden && !stopped && stay && (!ws || ws.readyState > 1)) connect(); };
-document.addEventListener('visibilitychange', wake);
-addEventListener('pointerdown', () => { if (idle) wake(); });
-addEventListener('pagehide', () => {
-  if (!watching || !ws || ws.readyState !== 1) return;
-  try { ws.send(JSON.stringify({ t: 'leave', silent: true })); } catch {}
-  idle = true;
-  try { ws.close(1000, 'Watcher left page'); } catch {}
+// المتابع يُزال من العدد فور انتقال الصفحة للخلفية، ويعود تلقائيًا عند الرجوع.
+function suspendWatcher() {
+  if (!(watching || askWatch)) return;
+  idle = true; // امنع إعادة الاتصال أثناء وجود الصفحة بالخلفية
+  pending = null;
+  if (next && next.readyState < 2) {
+    try { next.close(1000, 'Watcher inactive'); } catch {}
+    next = null;
+  }
+  if (ws && ws.readyState === 1) {
+    try { ws.send(JSON.stringify({ t: 'leave', silent: true })); } catch {}
+    try { ws.close(1000, 'Watcher inactive'); } catch {}
+  } else if (ws && ws.readyState < 2) {
+    try { ws.close(1000, 'Watcher inactive'); } catch {}
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspendWatcher();
+  else wake();
 });
+addEventListener('pointerdown', () => { if (idle && !document.hidden) wake(); });
+addEventListener('pagehide', suspendWatcher);
 addEventListener('pageshow', () => {
   if (!document.hidden && !stopped && stay) {
     idle = false;
