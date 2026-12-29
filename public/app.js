@@ -12,46 +12,22 @@ const store = {
 let ws, current = null, shown = null, queue = [], busy = false, sent = false, retry = 0, stopped = false;
 let code = (new URLSearchParams(location.search).get('r') || '').toUpperCase().slice(0, 4);
 let askWatch = !!code && new URLSearchParams(location.search).has('w'); // رابط متابعة
-let watching = !!code && (store.get('tabseera:watching', 'sessionStorage') === code || store.get('tabseera:watching:' + code) === '1');
+let watching = !!code && store.get('tabseera:watching', 'sessionStorage') === code;
 let inRoom = false, stay = false, again = false;
-// عند استعادة جلسة بعد تحديث الصفحة: أخفِ الواجهة حتى تصل لقطة الغرفة، ولا تعِد تشغيل حركات قديمة.
-let booting = false, hydrated = false, bootScreen = null;
-function beginBoot() {
-  booting = true;
-  bootScreen = document.createElement('div');
-  bootScreen.id = 'roomBoot';
-  bootScreen.textContent = 'نرجّعك للغرفة…';
-  bootScreen.style.cssText = 'position:fixed;inset:0;z-index:99999;display:grid;place-items:center;background:var(--felt,#123f32);color:#fff;font:600 17px system-ui,sans-serif;';
-  document.body.append(bootScreen);
-}
-function endBoot() {
-  booting = false;
-  if (bootScreen) bootScreen.remove();
-  bootScreen = null;
-}
 
 /* ---------- الاتصال ---------- */
 const tokenKey = () => 'tabseera:' + code;
-const watcherTokenKey = () => 'tabseera:watch:' + code;
-// هوية المتابع مستقلة عن هوية اللاعب وتبقى محفوظة بعد إغلاق Safari.
-const myToken = () => (watching || askWatch)
-  ? (store.get(watcherTokenKey(), 'sessionStorage') || store.get(watcherTokenKey()))
-  : (store.get(tokenKey(), 'sessionStorage') || store.get(tokenKey()));
+// كل تبويب لاعب مستقل، ولو انقفل التبويب يرجع من التخزين الدائم
+const myToken = () => store.get(tokenKey(), 'sessionStorage') || (watching ? null : store.get(tokenKey()));
 const saveToken = (t) => {
-  if (watching) {
-    store.set(watcherTokenKey(), t, 'sessionStorage');
-    store.set(watcherTokenKey(), t);
-  } else {
-    store.set(tokenKey(), t, 'sessionStorage');
-    store.set(tokenKey(), t); // المتابع لا يمسح مكان لاعب على الجهاز نفسه
-  }
+  store.set(tokenKey(), t, 'sessionStorage');
+  if (!watching) store.set(tokenKey(), t); // المتابع ما يمسح مكان لاعب بنفس الجهاز
   store.set('tabseera:watching', watching ? code : null, 'sessionStorage');
-  store.set('tabseera:watching:' + code, watching ? '1' : null);
 };
 
 // next: اتصال جديد يجهز وراء الكواليس ويمسك مكان القديم، لأن الاستضافة تقفل كل اتصال بعد كم دقيقة
 let next = null, pending = null, outbox = [], idle = false, acted = Date.now();
-const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...((watching || askWatch) && { watch: true }) });
+const joinMe = () => ({ t: 'join', code, token: myToken(), resume: store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...(watching && { watch: true, name: store.get('tabseera:name') || 'متابع' }) });
 const isOpen = () => !!ws && ws.readyState === 1;
 function connect(swap) {
   clearTimeout(connect.timer);
@@ -61,11 +37,6 @@ function connect(swap) {
   const sock = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/ws');
   if (swap) next = sock; else ws = sock;
   sock.onopen = () => {
-    if ((watching || askWatch) && document.hidden) {
-      idle = true;
-      try { sock.close(1000, 'Watcher page hidden'); } catch {}
-      return;
-    }
     if (sock === ws) { retry = 0; toast(''); }
     const first = pending || (stay && code && myToken() ? { ...joinMe(), swap: swap ? Date.now() - acted : 0 } : null);
     pending = null;
@@ -105,34 +76,8 @@ function send(m) {
 }
 document.addEventListener('close', (e) => { if (e.target.contains($('toast'))) document.body.append($('toast')); }, true);
 const wake = () => { if (!document.hidden && !stopped && stay && (!ws || ws.readyState > 1)) connect(); };
-// المتابع يُزال من العدد فور انتقال الصفحة للخلفية، ويعود تلقائيًا عند الرجوع.
-function suspendWatcher() {
-  if (!(watching || askWatch)) return;
-  idle = true; // امنع إعادة الاتصال أثناء وجود الصفحة بالخلفية
-  pending = null;
-  if (next && next.readyState < 2) {
-    try { next.close(1000, 'Watcher inactive'); } catch {}
-    next = null;
-  }
-  if (ws && ws.readyState === 1) {
-    try { ws.send(JSON.stringify({ t: 'leave', silent: true })); } catch {}
-    try { ws.close(1000, 'Watcher inactive'); } catch {}
-  } else if (ws && ws.readyState < 2) {
-    try { ws.close(1000, 'Watcher inactive'); } catch {}
-  }
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) suspendWatcher();
-  else wake();
-});
-addEventListener('pointerdown', () => { if (idle && !document.hidden) wake(); });
-addEventListener('pagehide', suspendWatcher);
-addEventListener('pageshow', () => {
-  if (!document.hidden && !stopped && stay) {
-    idle = false;
-    if (!ws || ws.readyState > 1) connect();
-  }
-});
+document.addEventListener('visibilitychange', wake);
+addEventListener('pointerdown', () => { if (idle) wake(); });
 
 function forget(keepCode = '') {
   store.set(tokenKey(), null, 'sessionStorage');
@@ -141,6 +86,7 @@ function forget(keepCode = '') {
   watching = false;
   if (!keepCode) askWatch = false; // رابط متابعة يبقى متابعة
   inRoom = stay = sent = idle = false;
+  voiceReset();
   outbox = [];
   current = shown = null;
   queue = [];
@@ -159,38 +105,27 @@ function onMessage(m, swapped) {
     watching = !!m.watch;
     saveToken(m.token);
     history.replaceState(null, '', '?r=' + code);
+    if (m.voice) voiceSeat(m.voice, swapped);
   } else if (m.t === 'state') {
     if (m.closeIn != null) m.closeAt = Date.now() + m.closeIn;
-    if (inRoom) {
-      if (booting && !hydrated) {
-        // أول حالة بعد إعادة التحميل هي لقطة حالية، وليست حركة جديدة؛ اعرضها مباشرة.
-        hydrated = true;
-        queue.length = 0;
-        current = shown = m;
-        endBoot();
-        render(false);
-        return;
-      }
-      queue.push(m);
-      drain();
-    }
+    if (inRoom) { queue.push(m); drain(); }
   } else if (m.t === 'chatlog') setChat(m.list, again);
   else if (m.t === 'renew') { if (!next) connect(true); }
   else if (m.t === 'idle') { idle = true; if (inRoom) toast(`وقفنا الاتصال لأن ما فيه لعب. اضغط الشاشة ${watching ? 'وتكمل متابعة' : 'وترجع لمكانك'}`, true); }
   else if (m.t === 'chat') onChat(m);
+  else if (m.t === 'rtc') onRtc(m);
   else if (m.t === 'react') { if (shown) popReaction(m.seat, m.id); }
   else if (m.t === 'error') {
     sent = false;
-    if (booting) { endBoot(); render(); }
     toast(m.msg);
     if (shown && shown.phase === 'playing' && !busy) renderHand(shown);
   } else if (m.t === 'gone' || m.t === 'left') {
-    forget(m.t === 'left' ? code : '');
+    forget();
     if (m.why === 'ended') toast('انقفلت الغرفة لأن ما بدأ قيم جديد خلال 10 دقايق', true);
   }
   else if (m.t === 'fresh') forget(code);
   else if (m.t === 'kicked') { forget(); toast('صاحب الغرفة شالك من المكان'); }
-  else if (m.t === 'moved') { stopped = true; toast('فتحت اللعبة بمكان ثاني، كمّل هناك', true); }
+  else if (m.t === 'moved') { stopped = true; voiceReset(); toast('فتحت اللعبة بمكان ثاني، كمّل هناك', true); }
 }
 function toast(msg, keep) {
   // فوق أي نافذة مفتوحة، وإلا ما تنشاف
@@ -211,41 +146,190 @@ addEventListener('pointerdown', () => {
   if (audio && audio.state === 'suspended') audio.resume();
 });
 
+/* ---------- المايك ---------- */
+// الصوت يمشي من جهاز لجهاز، والسيرفر يوصل بس رسايل التعارف. اللي يتكلم يفتح خط لكل واحد بالغرفة
+const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+const voice = { me: null, mic: null, meterMe: null, asking: false, offTimer: 0, out: new Map(), in: new Map(), who: new Map(), tries: new Map(), hush: new Set(), hushWatch: false, spokeAt: 0, blocked: false };
+const micTrack = () => voice.mic && voice.mic.getAudioTracks()[0];
+const micOn = () => !!(micTrack() && micTrack().enabled);
+const rtcSend = (m) => { const x = { t: 'rtc', ...m }; if (next) outbox.push(x); else if (isOpen()) ws.send(JSON.stringify(x)); };
+const gathered = (pc) => new Promise((r) => {
+  if (pc.iceGatheringState === 'complete') { r(); return; }
+  const t = setTimeout(r, 2500);
+  pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); r(); } });
+});
+function meter(stream) {
+  if (!audio) return null;
+  try { const an = audio.createAnalyser(); an.fftSize = 256; audio.createMediaStreamSource(stream).connect(an); return an; } catch { return null; }
+}
+function loud(an) {
+  if (!an) return false;
+  const d = new Uint8Array(an.fftSize);
+  an.getByteTimeDomainData(d);
+  let s = 0;
+  for (const b of d) s += (b - 128) ** 2;
+  return Math.sqrt(s / d.length) > 5;
+}
+function hear(el) {
+  el.play().catch(() => { voice.blocked = true; toast('اضغط الشاشة عشان تسمع الصوت', true); });
+}
+function applyHush(id) {
+  const x = voice.in.get(id), w = voice.who.get(id);
+  if (x) x.el.muted = voice.hush.has(id) || !!(w && w.watch && voice.hushWatch);
+}
+function dropOut(id) { const pc = voice.out.get(id); if (pc) { voice.out.delete(id); pc.close(); } }
+function dropIn(id) { const x = voice.in.get(id); if (x) { voice.in.delete(id); x.pc.close(); x.el.remove(); } }
+async function offerTo(id) {
+  dropOut(id);
+  const pc = new RTCPeerConnection({ iceServers: ICE });
+  voice.out.set(id, pc);
+  for (const t of voice.mic.getTracks()) pc.addTrack(t, voice.mic);
+  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed' && voice.out.get(id) === pc) dropOut(id); };
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered(pc);
+    if (voice.out.get(id) === pc) rtcSend({ k: 'offer', to: id, sdp: pc.localDescription.sdp });
+  } catch { if (voice.out.get(id) === pc) dropOut(id); }
+}
+async function answerFrom(id, sdp) {
+  dropIn(id);
+  const pc = new RTCPeerConnection({ iceServers: ICE }), el = document.createElement('audio'), x = { pc, el, meter: null };
+  el.autoplay = true;
+  el.setAttribute('playsinline', '');
+  $('voices').append(el);
+  voice.in.set(id, x);
+  applyHush(id);
+  pc.ontrack = (e) => { el.srcObject = e.streams[0] || new MediaStream([e.track]); x.meter = meter(el.srcObject); hear(el); };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') voice.tries.delete(id);
+    if (pc.connectionState !== 'failed' || voice.in.get(id) !== x) return;
+    dropIn(id);
+    const n = (voice.tries.get(id) || 0) + 1;
+    voice.tries.set(id, n);
+    if (n <= 2) setTimeout(() => rtcSend({ k: 'hello', to: id }), 1500);
+    else toast(`ما قدرنا نوصل صوت ${voice.who.get(id)?.name || 'واحد منكم'}، الشبكة تمنعه`);
+  };
+  try {
+    await pc.setRemoteDescription({ type: 'offer', sdp });
+    await pc.setLocalDescription(await pc.createAnswer());
+    await gathered(pc);
+    if (voice.in.get(id) === x) rtcSend({ k: 'answer', to: id, sdp: pc.localDescription.sdp });
+  } catch { if (voice.in.get(id) === x) dropIn(id); }
+}
+function onRtc(m) {
+  if (!m.from || m.from === voice.me) return;
+  voice.who.set(m.from, { seat: m.seat, name: m.name, watch: m.watch });
+  if (m.k === 'on') rtcSend({ k: 'hello', to: m.from });
+  else if (m.k === 'hello') { if (voice.mic) offerTo(m.from); }
+  else if (m.k === 'offer' && typeof m.sdp === 'string') answerFrom(m.from, m.sdp);
+  else if (m.k === 'answer') {
+    const pc = voice.out.get(m.from);
+    if (pc && pc.signalingState === 'have-local-offer') pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }).catch(() => dropOut(m.from));
+  } else if (m.k === 'off') dropIn(m.from);
+}
+// دخلت الغرفة أو رجع الاتصال: نعلم اللي يتكلمون يفتحون لنا خط. التبديل التلقائي ما يحتاج
+function voiceSeat(id, swapped) {
+  if (id !== voice.me) {
+    for (const k of [...voice.out.keys()]) dropOut(k);
+    for (const k of [...voice.in.keys()]) dropIn(k);
+    voice.me = id;
+  } else if (swapped) return;
+  rtcSend({ k: 'hello' });
+  if (voice.mic) rtcSend({ k: 'on' });
+}
+function micEnd(tell = true) {
+  clearTimeout(voice.offTimer);
+  if (!voice.mic) return;
+  for (const t of voice.mic.getTracks()) t.stop();
+  voice.mic = voice.meterMe = null;
+  for (const id of [...voice.out.keys()]) dropOut(id);
+  if (tell) rtcSend({ k: 'off' });
+  showMic();
+}
+function voiceReset() {
+  micEnd(false);
+  for (const id of [...voice.in.keys()]) dropIn(id);
+  voice.who.clear();
+  voice.tries.clear();
+  voice.me = null;
+}
+function showMic() {
+  const on = micOn();
+  for (const b of document.querySelectorAll('[data-mic]')) {
+    b.setAttribute('aria-pressed', on);
+    b.classList.toggle('busy', voice.asking);
+    b.setAttribute('aria-label', on ? 'اقفل المايك' : 'افتح المايك');
+    const s = b.querySelector('span');
+    if (s) s.textContent = on ? 'المايك مفتوح، اضغط تقفله' : 'افتح المايك';
+  }
+}
+async function toggleMic() {
+  const t = micTrack();
+  // نقفله على طول، ونفك المايك كله إذا ظل مقفول 30 ثانية
+  if (t && t.enabled) { t.enabled = false; voice.offTimer = setTimeout(micEnd, 30000); showMic(); return; }
+  if (t) { clearTimeout(voice.offTimer); t.enabled = true; voice.spokeAt = Date.now(); showMic(); return; }
+  if (voice.asking) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.RTCPeerConnection) { toast('المتصفح هذا ما يدعم المايك، افتح الرابط بسفاري أو كروم'); return; }
+  voice.asking = true;
+  showMic();
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    toast(e && e.name === 'NotAllowedError' ? 'المايك مو مسموح. اسمح له من إعدادات المتصفح وجرب' : 'ما قدرنا نفتح المايك');
+  }
+  voice.asking = false;
+  if (stream && !inRoom) for (const x of stream.getTracks()) x.stop();
+  else if (stream) {
+    voice.mic = stream;
+    voice.meterMe = meter(stream);
+    voice.spokeAt = Date.now();
+    stream.getAudioTracks()[0].addEventListener('ended', () => { if (voice.mic === stream) micEnd(); });
+    rtcSend({ k: 'on' });
+  }
+  showMic();
+}
+// صورة اللي يتكلم تنور، والمكتوم عليه علامة
+const voiceFace = (seat) => (!shown ? null : !$('lobby').hidden ? (seat < 0 ? null : $('chairs').querySelector(`[data-pick="${seat}"] .face`))
+  : $('table').hidden || $('score').open ? null : seat < 0 ? $('eye') : spot(seat, shown).querySelector('.face'));
+setInterval(() => {
+  for (const el of document.querySelectorAll('.talk,.hush')) el.classList.remove('talk', 'hush');
+  if (!shown || (!voice.mic && !voice.in.size)) return;
+  const mark = (seat, cls) => { const f = voiceFace(seat); if (f) f.classList.add(cls); };
+  if (micOn() && loud(voice.meterMe)) { voice.spokeAt = Date.now(); mark(shown.you, 'talk'); }
+  for (const [id, x] of voice.in) {
+    const w = voice.who.get(id);
+    if (!w) continue;
+    if (x.el.muted) { if (!w.watch) mark(w.seat, 'hush'); } else if (loud(x.meter)) mark(w.watch ? -1 : w.seat, 'talk');
+  }
+}, 200);
+// اللي يتكلم موجود حتى لو ما لعب، فما نقفل عليه الاتصال
+setInterval(() => { if (micOn() && Date.now() - voice.spokeAt < 5 * 60000) { acted = Date.now(); rtcSend({ k: 'live' }); } }, 60000);
+addEventListener('pointerdown', () => { if (voice.blocked) { voice.blocked = false; toast(''); for (const x of voice.in.values()) hear(x.el); } });
+
 /* ---------- الحركات: كل رسالة بدورها ---------- */
 async function drain() {
   if (busy) return;
   busy = true;
   while (queue.length) {
     const next = queue.shift(), ev = next.ev;
+    const firstSnapshot = !shown;
     current = next;
-    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && !document.hidden;
+    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && queue.length < 3 && !document.hidden;
     if (moves) {
       try { await animate(next); } catch (e) { console.error(e); }
       for (const el of document.querySelectorAll('.fly')) el.remove();
     }
     if (current !== next) continue; // طلع من الغرفة وقت الحركة
-    // لا تعرض ملخص الجولة مباشرة بعد آخر نقلة؛ اترك وقتًا لظهور نهاية اللعب بهدوء.
-    if (shown && shown.phase === 'playing' && (next.phase === 'roundEnd' || next.phase === 'gameEnd')) {
-      await sleep(1800);
-      if (current !== next) continue;
-    }
-    // نبّه اللاعبين عن كل متابع مرة واحدة لكل غرفة، حتى لو فصل ورجع.
+    // اللاعبين يدرون إن فيه أحد يشوف ورقهم
     const came = next.you >= 0 && shown ? next.watchers.filter((n) => !shown.watchers.includes(n)) : [];
-    if (came.length) {
-      const noticeKey = `tabseera:watch-notice:${code}`;
-      let notified = [];
-      try {
-        const saved = JSON.parse(store.get(noticeKey) || '[]');
-        if (Array.isArray(saved)) notified = saved;
-      } catch { /* تخزين قديم أو غير صالح */ }
-      const fresh = [...new Set(came)].filter((name) => !notified.includes(name));
-      if (fresh.length) toast(`${fresh.join(' و')} ${fresh.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
-      store.set(noticeKey, JSON.stringify([...new Set([...notified, ...came])]));
-    }
+    if (came.length) toast(`${came.join(' و')} ${came.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
     const wasMine = shown && shown.phase === 'playing' && shown.turn === shown.you;
     sent = false;
     shown = next;
-    const dealt = ev && (ev.dealt || ev.type === 'start');
+    // أول حالة بعد فتح الصفحة أو تحديثها لقطة مزامنة، وليست توزيعًا جديدًا.
+    // لا نشغّل حركة توزيع الأوراق على يد موجودة مسبقًا.
+    const dealt = !firstSnapshot && ev && (ev.dealt || ev.type === 'start');
     render(dealt);
     if (dealt) sfx('deal');
     if (ev && next.phase !== 'playing' && next.phase !== 'lobby') sfx('end');
@@ -266,7 +350,7 @@ const glide = (el, frames, ms, easing) => {
 };
 
 async function animate(v) {
-  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 430;
+  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 650;
   // ممكن بيده ورقتين نفس الشي، فنحرك اللي ضغط عليها
   const mine = near && ($('hand').querySelector(`.played[data-card="${ev.card}"]`) || $('hand').querySelector(`[data-card="${ev.card}"]`));
   const from = (mine || spot(ev.seat, v)).getBoundingClientRect();
@@ -288,21 +372,19 @@ async function animate(v) {
     await sleep(500);
     if (ev.basra) sfx('basra');
     shout(ev.basra
-      ? `<div class="basra">تبسيرة<strong class="phrase${ev.phraseSpecial && !ev.firstBasra ? ' special' : ''}">${esc(ev.phrase || '')}</strong></div>`
+      ? `<div class="basra">تبسيرة!<small>${me ? 'لك' : name} ${ev.basra} ${ev.basra > 10 ? 'نقطة' : 'نقاط'} زيادة</small></div>`
       : `<div>${me ? 'أخذت' : name + ' أخذ'} ${papers(ev.count)}${under}</div>`);
-    await sleep(ev.basra ? 2600 : under ? 5000 : 1800);
+    await sleep(ev.basra ? 1800 : under ? 5000 : 1200);
     const out = [{ opacity: 1 }, { transform: `${offset(spot(ev.seat, v).getBoundingClientRect())} scale(.25)`, opacity: 0.3 }];
     sfx('take');
     await Promise.all([fly, ...$('pile').children].map((el) => glide(el, out, ms, 'ease-in')));
     shout('');
   }
   if (v.phase !== 'playing') {
-    if (ev.final && Number.isInteger(ev.lastTaker) && v.seats[ev.lastTaker]) {
-      shout(`<div>آخر شيلة: <strong>3 نقاط</strong> لـ ${esc(v.seats[ev.lastTaker].name)} 🏆</div>`);
-      await sleep(3000);
-    } else {
-      await sleep(500);
-    }
+    if (ev.leftovers) {
+      shout(`<div>باقي الأرض (${papers(ev.leftovers.count)}) لآخر واحد أخذ: ${esc(v.seats[ev.leftovers.seat].name)}</div>`);
+      await sleep(1900);
+    } else await sleep(500);
     shout('');
   }
 }
@@ -397,7 +479,7 @@ function render(dealt) {
   else renderTable(v, dealt);
 }
 function renderHome() {
-  $('homeText').textContent = code ? `صاحبك عازمك ${askWatch ? 'تتابع القيم في' : 'على'} الغرفة ${code}` : '';
+  $('homeText').textContent = code ? `صاحبك عازمك ${askWatch ? 'تتابع القيم في' : 'على'} الغرفة ${code}` : 'لعبة ورق أونلاين، 1v1 أو 2v2.';
   $('go').textContent = !code ? 'سو غرفة جديدة' : askWatch ? 'تابع القيم' : 'ادخل والعب';
   $('goOther').hidden = !code;
   $('goOther').textContent = askWatch ? 'ادخل والعب' : 'تابع القيم بس';
@@ -478,47 +560,21 @@ function renderTable(v, dealt) {
     el.classList.toggle('off', !s.online);
     const bits = [
       v.teams && k === 2 && !watch && 'شريكك',
-      s.covered && 'بديل مؤقت',
       !s.online && 'فاصل',
       i === v.dealer && 'الموزع',
       v.round > 1 && (!v.teams ? `نقاط: ${s.total}` : watch ? `نقاط فريقه: ${teamTotal(v, i)}` : k === 0 ? `نقاط فريقك: ${teamTotal(v, i)}` : k !== 2 && `فريقهم: ${teamTotal(v, i)}`),
     ].filter(Boolean);
     const backs = k && watch && v.hands ? `<div class="open" role="img" aria-label="بيده: ${v.hands[i].map(cardName).join('، ') || 'ولا ورقة'}">${v.hands[i].map((c) => `<div class="card" aria-hidden="true">${cardSVG(c)}</div>`).join('')}</div>` : k ? `<div class="backs">${`<div class="card">${BACK_SVG}</div>`.repeat(s.cards)}</div>` : '';
-    const seatHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
-    // لا تعِد إنشاء عناصر اللاعب إذا لم يتغير محتواها؛ هذا يمنع اهتزاز الطاولة مع كل نقلة.
-    if (el.innerHTML !== seatHTML) el.innerHTML = seatHTML;
+    el.innerHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
   }
-  const absent = v.seats.find((s) => s && !s.online && !s.bot);
-  $('coverBtn').hidden = !watch || v.phase === 'gameEnd' || !absent;
-  if (absent) $('coverBtn').textContent = `كمل مكان ${absent.name}`;
   const f = v.floor, first = f.count - f.up.length;
   const backs = Math.min(f.hidden, 4 - f.up.length);
   $('pile').className = f.count ? '' : 'bare';
-  // حافظ على عقد الأوراق الموجودة، وأضف/احذف الورقة التي تغيّرت فقط.
-  // إعادة بناء pile.innerHTML في كل تحديث كانت تجعل كامل الرزمة تومض وتتحرك.
-  const pile = $('pile');
-  const wanted = [];
-  for (let n = 0; n < backs; n++) wanted.push({ key: `back:${n}`, html: BACK_SVG, style: tilt(n) });
-  f.up.forEach((c, n) => wanted.push({ key: `up:${c}`, html: cardSVG(c), style: tilt(first + n) }));
-  const existing = new Map([...pile.children].map((el) => [el.dataset.pileKey, el]));
-  const keep = new Set();
-  wanted.forEach((item, index) => {
-    let el = existing.get(item.key);
-    if (!el) {
-      el = document.createElement('div');
-      el.className = 'card';
-      el.dataset.pileKey = item.key;
-      el.innerHTML = item.html;
-    }
-    el.setAttribute('style', item.style);
-    keep.add(el);
-    const at = pile.children[index];
-    if (at !== el) pile.insertBefore(el, at || null);
-  });
-  [...pile.children].forEach((el) => { if (!keep.has(el)) el.remove(); });
+  $('pile').innerHTML = Array.from({ length: backs }, (_, n) => `<div class="card" style="${tilt(n)}">${BACK_SVG}</div>`).join('')
+    + f.up.map((c, n) => `<div class="card" data-up="${c}" style="${tilt(first + n)}">${cardSVG(c)}</div>`).join('');
   $('pile').setAttribute('role', 'img');
   $('pile').setAttribute('aria-label', f.up.length ? 'آخر ورقة: ' + cardName(f.up[f.up.length - 1]) : 'الأرض فاضية');
-  $('pileInfo').textContent = '';
+  $('pileInfo').textContent = f.count ? papers(f.count) + (f.hidden ? `، ${f.hidden} مقلوبة` : '') : 'الأرض فاضية';
   renderHand(v, dealt);
   renderScore(v);
 }
@@ -563,16 +619,15 @@ function renderScore(v) {
     : `${sides[0].total >= v.target ? `تعادل فوق ${v.target}، نلعب راوند زيادة.` : `القيم للي يوصل ${v.target} أول.`} الموزع الجاي: ${v.seats[(v.dealer + 1) % v.seats.length].name}`;
   $('race').innerHTML = sides.map((s) => `<li class="${s.win ? 'win' : ''}"><b>${esc(s.name)}</b><span class="track"><i style="width:${Math.min(100, s.total / v.target * 100)}%"></i></span><b>${s.total}</b></li>`).join('');
   $('scoreHead').innerHTML = `<tr>${['اللاعب', ...SCORE_COLS.map((c) => c[1]), 'المجموع'].map((h) => `<th>${h}</th>`).join('')}</tr>`;
-  const cellsOf = (i) => [...SCORE_COLS.map(([k]) => (v.roundScores?.[i] || v.scores[i])[k]), v.scores[i].score];
-  const scoreLabels = [...SCORE_COLS.map((c) => c[1].replace(/<[^>]*>/g, '')), 'المجموع'];
-  const tds = (cells) => cells.map((c, n) => `<td data-label="${scoreLabels[n]}"${c ? '' : ' class="zero"'}>${c}</td>`).join('');
+  const cellsOf = (i) => [...SCORE_COLS.map(([k]) => v.scores[i][k]), v.scores[i].score];
+  const tds = (cells) => cells.map((c) => `<td${c ? '' : ' class="zero"'}>${c}</td>`).join('');
   const byScore = v.seats.map((_, i) => i).sort((a, b) => v.seats[b].total - v.seats[a].total);
   const row = (i) => {
     return `<tr data-seat="${i}" class="${v.teams ? 'member' : ''}"><td>${esc(v.seats[i].name)}${i === v.you ? ' (أنت)' : ''}</td>${tds(cellsOf(i))}</tr>`;
   };
   const team = (t) => {
     const other = cellsOf(t + 2);
-    return `<tr class="team"><td>${esc(teamName(t))}</td>${tds(cellsOf(t).map((c, n) => c + other[n]))}</tr>`;
+    return `<tr class="team"><td>${esc(teamName(t))}</td>${tds(cellsOf(t).map((c, n) => c + other[n]))}</tr>${byScore.filter((i) => i % 2 === t).map(row).join('')}`;
   };
   $('scoreBody').innerHTML = v.teams ? [0, 1].sort((a, b) => teamTotal(v, b) - teamTotal(v, a)).map(team).join('') : byScore.map(row).join('');
   $('toLobby').hidden = !(end && host);
@@ -593,11 +648,7 @@ function enter(roomCode, watch) {
   const name = $('name').value.trim();
   if (!name) { $('name').focus(); toast('اكتب اسمك أول'); return; }
   store.set('tabseera:name', name);
-  const savedToken = roomCode
-    ? (watch ? (store.get('tabseera:watch:' + roomCode, 'sessionStorage') || store.get('tabseera:watch:' + roomCode))
-             : (store.get('tabseera:' + roomCode, 'sessionStorage') || store.get('tabseera:' + roomCode)))
-    : null;
-  send(roomCode ? { t: 'join', code: roomCode, name, watch, token: savedToken } : { t: 'create', name });
+  send(roomCode ? { t: 'join', code: roomCode, name, watch } : { t: 'create', name });
 }
 $('entry').addEventListener('submit', (e) => { e.preventDefault(); enter(code, askWatch); });
 $('goOther').addEventListener('click', () => enter(code, !askWatch));
@@ -609,8 +660,13 @@ const byCode = (watch) => {
 $('joinBtn').addEventListener('click', () => byCode(false));
 $('watchBtn').addEventListener('click', () => byCode(true));
 $('sitBtn').addEventListener('click', () => send({ t: 'sit' }));
-$('coverBtn').addEventListener('click', () => send({ t: 'cover' }));
 $('eye').addEventListener('click', () => $('watch').showModal());
+$('hushWatch').addEventListener('click', () => {
+  voice.hushWatch = !voice.hushWatch;
+  $('hushWatch').setAttribute('aria-pressed', voice.hushWatch);
+  $('hushWatch').textContent = voice.hushWatch ? 'رجّع صوت المتابعين' : 'اكتم صوت المتابعين';
+  for (const id of voice.in.keys()) applyHush(id);
+});
 $('watchCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(`${location.origin}/?r=${shown.code}&w`); $('watchCopy').textContent = 'انتسخ'; } catch { toast('ما انتسخ، عطهم الرمز'); }
   setTimeout(() => { $('watchCopy').textContent = 'انسخ رابط المتابعة'; }, 1800);
@@ -655,7 +711,7 @@ $('hand').addEventListener('click', (e) => {
   for (const x of $('hand').children) x.disabled = true;
   send({ t: 'play', card: b.dataset.card });
 });
-$('quitYes').addEventListener('click', () => { if (isOpen()) send({ t: 'leave' }); else forget(); });
+$('quitYes').addEventListener('click', () => { micEnd(); if (isOpen()) send({ t: 'leave' }); else forget(); });
 $('quitNo').addEventListener('click', () => $('quit').close());
 const showSound = () => {
   $('sound').setAttribute('aria-pressed', soundOn);
@@ -676,6 +732,17 @@ $('trayBtn').addEventListener('click', () => {
 $('sound').addEventListener('click', () => { soundOn = !soundOn; store.set('tabseera:sound', soundOn ? 'on' : 'off'); showSound(); });
 document.addEventListener('click', (e) => {
   if (e.target.closest('[data-chat]')) openChat();
+  if (e.target.closest('[data-mic]')) toggleMic();
+  const face = shown && e.target.closest('#rug .seat .face');
+  if (face) { // كتم لاعب عندك
+    const seat = shown.seats.findIndex((_, i) => spot(i, shown) === face.parentNode);
+    const id = [...voice.in.keys()].find((k) => voice.who.get(k) && !voice.who.get(k).watch && voice.who.get(k).seat === seat);
+    if (id) {
+      if (voice.hush.has(id)) voice.hush.delete(id); else voice.hush.add(id);
+      applyHush(id);
+      toast(`${voice.hush.has(id) ? 'كتمت صوت' : 'رجع صوت'} ${voice.who.get(id).name}`);
+    } else if (shown.seats[seat] && !shown.seats[seat].bot) toast(`${shown.seats[seat].name} ما فتح المايك`);
+  }
   if (e.target.closest('[data-rules]')) $('rules').showModal();
   if (e.target.closest('[data-leave]')) { $('quitNote').hidden = watching; $('quit').showModal(); }
   if (e.target.closest('[data-theme-btn]')) {
@@ -684,7 +751,7 @@ document.addEventListener('click', (e) => {
     showTheme();
   }
   const pick = e.target.closest('[data-react]');
-  if (pick) { send({ t: 'react', id: pick.dataset.react }); closeTray(); }
+  if (pick) send({ t: 'react', id: pick.dataset.react });
   if (!e.target.closest('#tray,#trayBtn')) closeTray();
 });
 
@@ -692,10 +759,6 @@ $('fan').innerHTML = ['7d', 'Qs', 'Jh', 'Kc', '7s'].map((c, i) => `<div class="c
 showSound();
 showTheme();
 stay = !!(code && myToken());
-if (stay) {
-  beginBoot();
-  connect();
-} else {
-  render();
-}
+render();
+if (stay) connect();
 }
