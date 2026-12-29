@@ -1,4 +1,4 @@
-// WebSocket endpoint: use the proven legacy Redis Pub/Sub hub in the current Next/Vercel project.
+// WebSocket endpoint with Upstash REST-backed room storage and event delivery.
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -7,22 +7,28 @@ const { WebSocketServer } = require('ws');
 const { createHub } = require('../rooms.cjs');
 const { RedisStore } = require('../store.cjs');
 
-const redisUrl = process.env.KV_URL || process.env.REDIS_URL;
+const redisUrl =
+  process.env.TABSEERA_REDIS_KV_REST_API_URL ||
+  process.env.UPSTASH_REDIS_REST_URL;
+const redisToken =
+  process.env.TABSEERA_REDIS_KV_REST_API_TOKEN ||
+  process.env.UPSTASH_REDIS_REST_TOKEN;
+
 const server = http.createServer((req, res) =>
   res.writeHead(426, { 'Content-Type': 'text/plain' }).end('WebSocket only')
 );
 const wss = new WebSocketServer({ server, maxPayload: 2048 });
 
-if (redisUrl) {
+if (redisUrl && redisToken) {
   const hub = createHub({
-    store: RedisStore.connect(redisUrl),
+    store: RedisStore.connect(redisUrl, redisToken),
     renewAfter: 230000,
     idleAfter: 15 * 60 * 1000,
     maxHours: 150
   });
   wss.on('connection', hub.attach);
 } else {
-  console.error('Missing KV_URL or REDIS_URL');
+  console.error('Missing Upstash REST URL/token environment variables');
   wss.on('connection', (ws) => {
     ws.on('error', () => {});
     ws.on('message', () =>

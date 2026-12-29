@@ -1,11 +1,11 @@
-# Redis connection resilience fix
+# Redis transport change
 
-This update changes only the Redis connection options in `store.cjs`.
-- Removes the four-attempt per-request failure (`maxRetriesPerRequest: 4`).
-- Keeps commands queued while ioredis reconnects.
-- Uses capped exponential reconnect delays and a 15-second connect timeout.
-- Enables TCP keepalive and logs ready/reconnecting/end events without printing credentials.
+The previous ioredis TCP transport repeatedly failed with `ECONNRESET` in the Vercel function runtime.
+This version uses `@upstash/redis` over HTTPS for all Redis commands and replaces the long-lived Redis Pub/Sub socket with short-interval polling of Redis event lists.
 
-Keep `REDIS_URL` in Vercel as the Upstash `rediss://` TCP URL. Do not replace it with the REST URL or token.
-After pushing, redeploy Production and inspect Vercel Logs for `redis commands: ready` and `redis pubsub: ready`.
-This is a code-level resilience change; it cannot prove the live Upstash connection until deployed and tested.
+Required Vercel Production variables:
+- `TABSEERA_REDIS_KV_REST_API_URL` (Upstash REST URL, `https://...upstash.io`)
+- `TABSEERA_REDIS_KV_REST_API_TOKEN` (Upstash REST token)
+
+No TCP `REDIS_URL` is required by this version. Do not paste tokens into source files or chat.
+After pushing and redeploying, verify new logs show no `ECONNRESET` or `ioredis` reconnect messages, then test create/join/chat/voice signaling and a full game.

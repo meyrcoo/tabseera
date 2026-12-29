@@ -1,16 +1,14 @@
-# استعادة تقنية الاتصال القديمة
+# Connection architecture
 
-تم استبدال طبقة الاتصال الجديدة بآلية المشروع القديم:
-- RedisStore باستخدام ioredis واتصالين منفصلين للنشر والاستماع (Redis Pub/Sub).
-- حفظ الغرف بإصدارات CAS عبر Lua بدل القفل + الاستطلاع الدوري.
-- نبضات اتصال كل 10 ثوانٍ، مع اكتشاف الاتصالات المنقطعة.
-- رسائل الحالة الفورية عبر Pub/Sub، مع heartbeat لاستدراك أي تحديث فائت.
-- تجديد اتصال Vercel قبل انتهاء عمر الاتصال.
+- WebSocket remains the live client transport.
+- Room state and chat are stored in Upstash Redis using the REST API (`@upstash/redis`).
+- Cross-instance room events (state, chat, reactions, and RTC signaling) are written atomically to short-lived Redis event lists and polled by each live WebSocket instance.
+- Room updates retain version-checked Lua commits (CAS).
+- Existing room/game logic in `rooms.cjs` and `game.cjs` is unchanged.
 
-ملفات backend المضافة:
-- game.cjs
-- rooms.cjs
-- store.cjs
-- api/ws.js (ESM adapter لتوافق Next.js)
+Required Vercel Production environment variables:
+- `TABSEERA_REDIS_KV_REST_API_URL`
+- `TABSEERA_REDIS_KV_REST_API_TOKEN`
 
-المتغير المطلوب في Vercel: KV_URL أو REDIS_URL، ويجب أن يكون عنوان Redis بصيغة اتصال ioredis (redis:// أو rediss://)، وليس REST URL/REST token.
+The URL must be the Upstash REST HTTPS URL, not the TCP `rediss://` URL.
+The token must be the Upstash REST token, not the TCP password.

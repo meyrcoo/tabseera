@@ -78,20 +78,43 @@ if v ~= ARGV[1] then return 0 end
 redis.call('HSET', KEYS[1], 'v', ARGV[2], 'json', ARGV[3])
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 redis.call('EXPIRE', KEYS[2], ARGV[4])
-redis.call('PUBLISH', KEYS[1], ARGV[5])
+local id = redis.call('INCR', KEYS[4])
+local item = cjson.encode({id=id, msg=cjson.decode(ARGV[5])})
+redis.call('LPUSH', KEYS[3], item)
+redis.call('LTRIM', KEYS[3], 0, 499)
+redis.call('EXPIRE', KEYS[3], ARGV[4])
+redis.call('EXPIRE', KEYS[4], ARGV[4])
 return 1`;
 const CLOSE = `
 local v = redis.call('HGET', KEYS[1], 'v') or '0'
 if v ~= ARGV[1] then return 0 end
 redis.call('DEL', KEYS[1], KEYS[2])
-redis.call('PUBLISH', KEYS[1], ARGV[2])
+local id = redis.call('INCR', KEYS[4])
+local item = cjson.encode({id=id, msg=cjson.decode(ARGV[2])})
+redis.call('LPUSH', KEYS[3], item)
+redis.call('LTRIM', KEYS[3], 0, 499)
+redis.call('EXPIRE', KEYS[3], ARGV[3])
+redis.call('EXPIRE', KEYS[4], ARGV[3])
 return 1`;
 const SAY = `
 redis.call('RPUSH', KEYS[1], ARGV[1])
 redis.call('LTRIM', KEYS[1], ARGV[2], -1)
 redis.call('EXPIRE', KEYS[1], ARGV[3])
-redis.call('PUBLISH', KEYS[2], ARGV[4])
+local id = redis.call('INCR', KEYS[3])
+local item = cjson.encode({id=id, msg=cjson.decode(ARGV[4])})
+redis.call('LPUSH', KEYS[2], item)
+redis.call('LTRIM', KEYS[2], 0, 499)
+redis.call('EXPIRE', KEYS[2], ARGV[3])
+redis.call('EXPIRE', KEYS[3], ARGV[3])
 return 1`;
+const EVENT = `
+local id = redis.call('INCR', KEYS[2])
+local item = cjson.encode({id=id, msg=cjson.decode(ARGV[1])})
+redis.call('LPUSH', KEYS[1], item)
+redis.call('LTRIM', KEYS[1], 0, 499)
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+redis.call('EXPIRE', KEYS[2], ARGV[2])
+return id`;
 const BEAT = `
 local mine = tonumber(ARGV[1])
 local v = redis.call('HGET', KEYS[1], 'v') or '0'
@@ -113,90 +136,135 @@ end
 return tostring(sum)`;
 
 class RedisStore {
-  // sub اتصال ثاني للاستماع بس
-  constructor(db, sub) {
-    this.db = db;
-    this.sub = sub;
+  // REST requests avoid long-lived TCP sockets, which were repeatedly reset
+  // between Vercel functions and Upstash. Cross-instance notifications use a
+  // small Redis event list polled by each live WebSocket function instance.
+  constructor(redis) {
+    this.db = redis;
     this.subs = new Map();
-    for (const c of [db, sub]) c.on('error', (e) => console.error('redis:', e.message));
-    sub.on('message', (key, raw) => {
-      const fns = this.subs.get(key);
-      if (!fns) return;
-      const msg = JSON.parse(raw);
-      for (const fn of fns) fn(msg);
-    });
   }
 
-  static connect(url) {
-    if (!url || !/^rediss?:\/\//i.test(url)) {
-      throw new Error('REDIS_URL must be a redis:// or rediss:// connection URL');
+  static connect(url, token) {
+    if (!url || !token || !/^https:\/\//i.test(url)) {
+      throw new Error('Upstash REST URL and REST token are required');
     }
-
-    const Redis = require('ioredis');
-    const options = {
-      // Upstash TCP connections can be reset briefly. Keep the command queued
-      // while ioredis reconnects instead of failing after four attempts.
-      maxRetriesPerRequest: null,
-      enableOfflineQueue: true,
-      connectTimeout: 15000,
-      keepAlive: 10000,
-      noDelay: true,
-      retryStrategy(times) {
-        return Math.min(250 * Math.max(1, times), 3000);
-      },
-      reconnectOnError(err) {
-        return /READONLY|ECONNRESET|ETIMEDOUT|EPIPE/i.test(err.message);
-      },
-    };
-
-    const make = (role) => {
-      const client = new Redis(url, options);
-      client.on('ready', () => console.info(`redis ${role}: ready`));
-      client.on('reconnecting', (delay) => console.warn(`redis ${role}: reconnecting in ${delay}ms`));
-      client.on('end', () => console.warn(`redis ${role}: connection ended`));
-      return client;
-    };
-
-    return new RedisStore(make('commands'), make('pubsub'));
+    const { Redis } = require('@upstash/redis');
+    const redis = new Redis({ url, token, automaticDeserialization: false });
+    return new RedisStore(redis);
   }
 
   async load(code) {
-    const [v, json] = await this.db.hmget(room(code), 'v', 'json');
-    return json ? { v: Number(v), json } : null;
+    const r = await this.db.hgetall(room(code));
+    return r && r.json ? { v: Number(r.v), json: r.json } : null;
   }
 
   async commit(code, before, json, msg) {
-    return (await this.db.eval(COMMIT, 2, room(code), talk(code), String(before), String(before + 1), json, ROOM_TTL, JSON.stringify(msg))) === 1;
+    return Number(await this.db.eval(
+      COMMIT, [room(code), talk(code), events(code), eventSeq(code)],
+      [String(before), String(before + 1), json, ROOM_TTL, JSON.stringify(msg)]
+    )) === 1;
   }
 
-  async publish(code, msg) { await this.db.publish(room(code), JSON.stringify(msg)); }
+  async publish(code, msg) {
+    await this.db.eval(
+      EVENT, [events(code), eventSeq(code)],
+      [JSON.stringify(msg), ROOM_TTL]
+    );
+  }
 
   async subscribe(code, fn) {
     const key = room(code);
-    if (!this.subs.has(key)) this.subs.set(key, new Set());
-    this.subs.get(key).add(fn);
-    await this.sub.subscribe(key);
+    let channel = this.subs.get(key);
+    if (!channel) {
+      const seq = Number(await this.db.get(eventSeq(code)) || 0);
+      channel = { fns: new Set(), cursor: seq, timer: null, busy: false, lastError: '' };
+      this.subs.set(key, channel);
+    }
+    channel.fns.add(fn);
+
+    if (!channel.timer) {
+      const poll = async () => {
+        if (channel.busy || !channel.fns.size) return;
+        channel.busy = true;
+        try {
+          const rows = await this.db.lrange(events(code), 0, 499);
+          const batch = [];
+          for (const raw of rows || []) {
+            try {
+              const item = typeof raw === 'string' ? JSON.parse(raw) : raw;
+              if (Number(item.id) > channel.cursor) batch.push(item);
+            } catch {}
+          }
+          batch.sort((a, b) => Number(a.id) - Number(b.id));
+          for (const item of batch) {
+            channel.cursor = Math.max(channel.cursor, Number(item.id) || 0);
+            for (const listener of [...channel.fns]) {
+              try { listener(item.msg); } catch (e) { console.error('room listener:', e.message); }
+            }
+          }
+          channel.lastError = '';
+        } catch (e) {
+          const message = e?.message || String(e);
+          if (message !== channel.lastError) {
+            console.warn('redis event poll:', message);
+            channel.lastError = message;
+          }
+        } finally {
+          channel.busy = false;
+        }
+      };
+      channel.timer = setInterval(poll, 250);
+      // Catch an event that arrives just after the initial cursor read.
+      poll();
+    }
+
     return async () => {
-      const s = this.subs.get(key);
-      if (s && s.delete(fn) && !s.size) { this.subs.delete(key); await this.sub.unsubscribe(key); if (this.subs.has(key)) await this.sub.subscribe(key); }
+      const current = this.subs.get(key);
+      if (!current) return;
+      current.fns.delete(fn);
+      if (!current.fns.size) {
+        clearInterval(current.timer);
+        this.subs.delete(key);
+      }
     };
   }
 
-  async say(code, line, msg) { await this.db.eval(SAY, 2, talk(code), room(code), JSON.stringify(line), -CHAT_KEEP, ROOM_TTL, JSON.stringify(msg)); }
+  async say(code, line, msg) {
+    await this.db.eval(
+      SAY, [talk(code), events(code), eventSeq(code)],
+      [JSON.stringify(line), -CHAT_KEEP, ROOM_TTL, JSON.stringify(msg)]
+    );
+  }
 
-  async close(code, before, msg) { return (await this.db.eval(CLOSE, 2, room(code), talk(code), String(before), JSON.stringify(msg))) === 1; }
+  async chat(code) {
+    return (await this.db.lrange(talk(code), 0, -1)).map((x) =>
+      typeof x === 'string' ? JSON.parse(x) : x
+    );
+  }
 
-  async chat(code) { return (await this.db.lrange(talk(code), 0, -1)).map((x) => JSON.parse(x)); }
+  async close(code, before, msg) {
+    return Number(await this.db.eval(
+      CLOSE, [room(code), talk(code), events(code), eventSeq(code)],
+      [String(before), JSON.stringify(msg), ROOM_TTL]
+    )) === 1;
+  }
 
   async beat(code, mine, others) {
     const keys = [room(code), ...[...mine, ...others].map((c) => `tabseera:on:${c}`)];
-    const [v, on] = (await this.db.eval(BEAT, keys.length, ...keys, mine.length, ALIVE_TTL)).split(':');
+    const result = await this.db.eval(BEAT, keys, [mine.length, ALIVE_TTL]);
+    const [v, on] = String(result).split(':');
     return { v: Number(v), dead: others.filter((_, i) => on[i] !== '1') };
   }
 
-  async spend(seconds, day = today()) { return Number(await this.db.eval(SPEND, 1, 'tabseera:spent', day, seconds, day - SPENT_DAYS)); }
+  async spend(seconds, day = today()) {
+    return Number(await this.db.eval(
+      SPEND, ['tabseera:spent'], [day, seconds, day - SPENT_DAYS]
+    ));
+  }
 }
 const room = (code) => `tabseera:room:${code}`;
 const talk = (code) => `tabseera:chat:${code}`;
+const events = (code) => `tabseera:events:${code}`;
+const eventSeq = (code) => `tabseera:event-seq:${code}`;
 
 module.exports = { MemoryStore, RedisStore };
