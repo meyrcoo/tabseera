@@ -182,26 +182,35 @@ class RedisStore {
   }
 
   async load(code) {
-    const key = room(code);
-    const type = await this.db.type(key);
-    if (type === 'hash') {
-      const r = await this.db.hgetall(key);
-      return r && r.json ? { v: Number(r.v), json: r.json } : null;
-    }
-    // Backward compatibility with snapshots written by the older SET-based store.
-    if (type === 'string') {
-      const raw = await this.db.get(key);
-      if (!raw) return null;
-      let value;
-      try { value = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return null; }
-      if (value && typeof value === 'object' && typeof value.json === 'string') {
-        return { v: Number(value.v) || 0, json: value.json };
-      }
-      if (value && typeof value === 'object' && value.code) {
-        return { v: Number(value.v) || 0, json: typeof raw === 'string' ? raw : JSON.stringify(value) };
-      }
-    }
-    return null;
+    // Do the type check and read in one Redis-side operation. A separate TYPE
+    // followed by HGETALL can still race with another writer and throw WRONGTYPE.
+    const raw = await this.db.eval(`
+      local typ = redis.call('TYPE', KEYS[1]).ok
+      if typ == 'hash' then
+        local v = redis.call('HGET', KEYS[1], 'v') or '0'
+        local json = redis.call('HGET', KEYS[1], 'json')
+        if not json then return false end
+        return cjson.encode({v=v, json=json})
+      elseif typ == 'string' then
+        local value = redis.call('GET', KEYS[1])
+        if not value then return false end
+        local ok, decoded = pcall(cjson.decode, value)
+        if ok and type(decoded) == 'table' then
+          if type(decoded.json) == 'string' then
+            return cjson.encode({v=tostring(decoded.v or '0'), json=decoded.json})
+          end
+          if decoded.code then
+            return cjson.encode({v=tostring(decoded.v or '0'), json=value})
+          end
+        end
+      end
+      return false`, [room(code)], []);
+    if (!raw) return null;
+    let value;
+    try { value = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return null; }
+    return value && typeof value.json === 'string'
+      ? { v: Number(value.v) || 0, json: value.json }
+      : null;
   }
 
   async commit(code, before, json, msg) {
