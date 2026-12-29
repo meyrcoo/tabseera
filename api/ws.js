@@ -412,8 +412,8 @@ wss.on('connection', (ws) => {
   console.error('WebSocket Error:', error);
   send(ws, {
     t: 'error',
-    msg: 'صار خطأ بالاتصال، جربي مرة ثانية.'
-  });
+    msg: String(error?.message || error)
+});
 }
     })();
   });
