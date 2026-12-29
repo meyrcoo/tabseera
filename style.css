@@ -131,7 +131,6 @@ body:has(.screen:not([hidden])){background:radial-gradient(90% 60% at 50% 22%,va
 #seat0{margin-inline-end:auto}
 [data-unread]:not([data-unread=""])::after{content:attr(data-unread);position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;border-radius:10px;background:var(--gold);color:#1d1010;font:700 13px/20px Rubik,sans-serif;text-align:center}
 #hand{display:flex;gap:clamp(4px,1.5vw,12px);justify-content:center;direction:ltr;min-height:calc(var(--card)*1.4)}
-#coverBtn{width:100%;max-width:520px;min-height:46px}
 #hand button{--a:calc((var(--i) - (var(--n) - 1)/2)*3deg);background:none;padding:0;width:var(--card);min-height:0;border-radius:8px;transition:transform .15s;transform:rotate(var(--a));transform-origin:50% 160%}
 #hand button:disabled{filter:brightness(.66);cursor:default}
 #hand button:not(:disabled):hover{transform:rotate(var(--a)) translateY(-10px)}
