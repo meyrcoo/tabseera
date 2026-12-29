@@ -72,9 +72,25 @@ class MemoryStore {
   }
 }
 
+// Old deployments stored room snapshots as a Redis string; newer code uses a hash.
+// Read either representation and convert a legacy string to a hash on the next commit.
 const COMMIT = `
-local v = redis.call('HGET', KEYS[1], 'v') or '0'
+local typ = redis.call('TYPE', KEYS[1]).ok
+local v = '0'
+if typ == 'hash' then
+  v = redis.call('HGET', KEYS[1], 'v') or '0'
+elseif typ == 'string' then
+  local raw = redis.call('GET', KEYS[1])
+  local ok, old = pcall(cjson.decode, raw)
+  if ok and type(old) == 'table' then
+    v = tostring(old.v or '0')
+    if old.json then raw = old.json end
+  else
+    v = '0'
+  end
+end
 if v ~= ARGV[1] then return 0 end
+if typ ~= 'none' and typ ~= 'hash' then redis.call('DEL', KEYS[1]) end
 redis.call('HSET', KEYS[1], 'v', ARGV[2], 'json', ARGV[3])
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 redis.call('EXPIRE', KEYS[2], ARGV[4])
@@ -86,7 +102,13 @@ redis.call('EXPIRE', KEYS[3], ARGV[4])
 redis.call('EXPIRE', KEYS[4], ARGV[4])
 return 1`;
 const CLOSE = `
-local v = redis.call('HGET', KEYS[1], 'v') or '0'
+local typ = redis.call('TYPE', KEYS[1]).ok
+local v = '0'
+if typ == 'hash' then v = redis.call('HGET', KEYS[1], 'v') or '0'
+elseif typ == 'string' then
+  local ok, old = pcall(cjson.decode, redis.call('GET', KEYS[1]))
+  if ok and type(old) == 'table' then v = tostring(old.v or '0') end
+end
 if v ~= ARGV[1] then return 0 end
 redis.call('DEL', KEYS[1], KEYS[2])
 local id = redis.call('INCR', KEYS[4])
@@ -117,7 +139,13 @@ redis.call('EXPIRE', KEYS[2], ARGV[2])
 return id`;
 const BEAT = `
 local mine = tonumber(ARGV[1])
-local v = redis.call('HGET', KEYS[1], 'v') or '0'
+local typ = redis.call('TYPE', KEYS[1]).ok
+local v = '0'
+if typ == 'hash' then v = redis.call('HGET', KEYS[1], 'v') or '0'
+elseif typ == 'string' then
+  local ok, old = pcall(cjson.decode, redis.call('GET', KEYS[1]))
+  if ok and type(old) == 'table' then v = tostring(old.v or '0') end
+end
 local on = ''
 for i = 2, #KEYS do
   if i - 1 <= mine then redis.call('SET', KEYS[i], '1', 'EX', ARGV[2])
@@ -154,8 +182,26 @@ class RedisStore {
   }
 
   async load(code) {
-    const r = await this.db.hgetall(room(code));
-    return r && r.json ? { v: Number(r.v), json: r.json } : null;
+    const key = room(code);
+    const type = await this.db.type(key);
+    if (type === 'hash') {
+      const r = await this.db.hgetall(key);
+      return r && r.json ? { v: Number(r.v), json: r.json } : null;
+    }
+    // Backward compatibility with snapshots written by the older SET-based store.
+    if (type === 'string') {
+      const raw = await this.db.get(key);
+      if (!raw) return null;
+      let value;
+      try { value = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return null; }
+      if (value && typeof value === 'object' && typeof value.json === 'string') {
+        return { v: Number(value.v) || 0, json: value.json };
+      }
+      if (value && typeof value === 'object' && value.code) {
+        return { v: Number(value.v) || 0, json: typeof raw === 'string' ? raw : JSON.stringify(value) };
+      }
+    }
+    return null;
   }
 
   async commit(code, before, json, msg) {
