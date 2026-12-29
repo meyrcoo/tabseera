@@ -171,7 +171,7 @@ function join(ws, m, room) {
   const oldSeat = !watch && seat >= 0 ? room.seats[seat] : null;
   if (oldSeat && oldSeat.token === m.token) name = oldSeat.name;
   const existingWatcher = watch && m.token ? room.watchers.find((w) => w.token === m.token) : null;
-  const t = watch ? (existingWatcher?.token || token()) : (oldSeat?.token || token());
+  const t = watch ? (existingWatcher?.token || m.token || token()) : (oldSeat?.token || token());
   if (!watch) room.seats[seat] = {
     ...oldSeat, name, token: oldSeat?.token || t, online: true,
     total: oldSeat?.total || 0, hand: oldSeat?.hand || [],
@@ -353,9 +353,13 @@ function handle(ws, m, room) {
     // token must remain in browser storage for a later return.
     if (!m.silent) send(ws, { t: 'left' });
     room.clients.delete(ws);
-    if (c.watch) room.watchers = room.watchers.filter((w) => w.token !== c.token);
+    if (c.watch) {
+      const stillConnected = [...room.clients.values()].some((x) => x.watch && x.token === c.token);
+      if (!stillConnected) room.watchers = room.watchers.filter((w) => w.token !== c.token);
+    }
     if (!c.watch && room.seats[seat]) {
-      room.seats[seat].online = false;
+      const resumed = [...room.clients.values()].some((x) => !x.watch && x.token === c.token);
+      if (!resumed) room.seats[seat].online = false;
     }
     if (!room.clients.size) rooms.delete(room.code); else sendState(room);
     return;
@@ -378,6 +382,8 @@ function handle(ws, m, room) {
   }
 }
 wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (raw) => {
     void (async () => {
       let m;
@@ -428,6 +434,16 @@ wss.on('connection', (ws) => {
     setTimeout(() => { if (!room.clients.size) rooms.delete(room.code); }, 5 * 60 * 1000);
   });
 });
+
+// اكتشاف اتصالات Safari المجمّدة أو التي لم ترسل close بشكل سليم.
+const heartbeat = setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) { client.terminate(); continue; }
+    client.isAlive = false;
+    try { client.ping(); } catch { client.terminate(); }
+  }
+}, 30000);
+heartbeat.unref?.();
 
 setInterval(() => {
   void (async () => {
