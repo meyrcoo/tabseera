@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1d1010">
+<title>تبسيرة</title>
+<meta property="og:title" content="تبسيرة">
+<meta property="og:description" content="تبسيرة، لعبة ورق عائلية أونلاين.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23a3132a'/%3E%3Cpath d='M16 5 27 16 16 27 5 16Z' fill='%23fff'/%3E%3Cpath d='M16 10 22 16 16 22 10 16Z' fill='%23e8622c'/%3E%3C/svg%3E">
+<script>
+try { document.documentElement.dataset.theme = localStorage.getItem('tabseera:theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); } catch { document.documentElement.dataset.theme = 'light'; }
+</script>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lalezar&family=Rubik:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="home" class="screen" hidden>
+  <button class="icon corner" data-theme-btn aria-label="الوضع الداكن"><svg viewBox="0 0 24 24" class="moon"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg><svg viewBox="0 0 24 24" class="sun"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+  <div class="fan" id="fan" aria-hidden="true"></div>
+  <h1>تبسيرة</h1>
+  <p id="homeText"></p>
+  <form id="entry" autocomplete="off">
+    <div><label for="name">اسمك</label>
+    <input id="name" maxlength="14" required placeholder="مثلاً: سعد"></div>
+    <button class="main" id="go"></button>
+    <button type="button" id="goOther" hidden></button>
+    <div id="byCode">
+      <label for="code">عندك رمز غرفة؟</label>
+      <div class="row"><input id="code" maxlength="4" placeholder="ABCD" dir="ltr" autocapitalize="characters"><button type="button" id="joinBtn">العب</button><button type="button" id="watchBtn">تابع</button></div>
+    </div>
+  </form>
+  <button class="text" data-rules>طريقة اللعب</button>
+</main>
+
+<main id="lobby" class="screen" hidden>
+  <button class="icon corner" data-theme-btn aria-label="الوضع الداكن"><svg viewBox="0 0 24 24" class="moon"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg><svg viewBox="0 0 24 24" class="sun"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+  <h2>الغرفة <bdi id="lobbyCode"></bdi></h2>
+  <p>أرسل الرابط لأصحابك، وأول ما يدخلون يطلعون لك هنا.</p>
+  <div class="row"><input id="link" readonly dir="ltr" aria-label="رابط الغرفة"><button class="main" id="copy">انسخ الرابط</button></div>
+  <p id="localNote" class="note" hidden>هذا الرابط يفتح على جهازك بس. عشان يدخلون أصحابك لازم رابط عام للعبة.</p>
+  <div id="mode" role="group" aria-label="طور اللعب"><button data-mode="1v1"><bdi>1v1</bdi><small>لاعبين</small></button><button data-mode="2v2"><bdi>2v2</bdi><small>فريقين</small></button></div>
+  <div id="chairs"></div>
+  <p id="pickHint"></p>
+  <button class="main big" id="start"></button>
+  <p id="waitHost" hidden></p>
+  <button class="main big" id="sitBtn" hidden>اجلس والعب معهم</button>
+  <p id="watchList" class="note" hidden></p>
+  
+  <div class="links"><button class="text" data-rules>طريقة اللعب</button><button class="text" data-leave>اطلع من الغرفة</button></div>
+</main>
+
+<main id="table" hidden>
+  <header>
+    <span id="dealInfo"></span>
+    <nav>
+      <button class="icon" data-theme-btn aria-label="الوضع الداكن"><svg viewBox="0 0 24 24" class="moon"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg><svg viewBox="0 0 24 24" class="sun"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+      <button class="icon" id="sound" aria-pressed="true" aria-label="الصوت"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5Z"/><path class="on" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/><path class="mute" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+      <button class="icon" data-rules aria-label="القوانين" title="القوانين"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.700 2.2c-.8.5-1.2 1-1.2 1.900M12 16.600v.2"/></svg></button>
+      <button class="icon" data-leave aria-label="اطلع من الغرفة" title="اطلع من الغرفة"><svg viewBox="0 0 24 24"><path d="M10 4H5v16h5M9 12h11M16 8l4 4-4 4"/></svg></button>
+    </nav>
+  </header>
+  <div id="rug">
+    <div class="seat top" id="seat2"></div>
+    <div class="seat left" id="seat3"></div>
+    <div class="seat right" id="seat1"></div>
+    <div id="floor"><div id="pile"></div><p id="pileInfo"></p></div>
+    <div id="shout" role="status" aria-live="polite"></div>
+    <button id="eye"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12Z"/><circle cx="12" cy="12" r="3"/></svg><b></b></button>
+  </div>
+  <section id="mine" aria-label="أوراقك">
+    <div id="bar"><div id="seat0"></div><button class="icon tool" data-chat aria-label="الشات" title="الشات"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4Z"/><path d="M8 9.500h8M8 12.500h5"/></svg></button><button id="trayBtn" class="icon tool" aria-expanded="false" aria-controls="tray" aria-label="عبّر" title="عبّر">😂</button>
+    <div id="tray" class="tray" role="group" aria-label="التعبيرات" hidden></div>
+    </div>
+    <button id="coverBtn" class="main big" hidden></button>
+    <div id="hand"></div>
+  </section>
+</main>
+
+<dialog id="score" aria-labelledby="scoreTitle">
+  <h2 id="scoreTitle"></h2><p id="scoreNote"></p>
+  <ul id="race"></ul>
+  <h3>نقاط هالراوند</h3>
+  <table><thead id="scoreHead"></thead><tbody id="scoreBody"></tbody></table>
+  <div id="scoreTray" class="tray" role="group" aria-label="التعبيرات"></div>
+  <button class="chatRow" data-chat><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4Z"/><path d="M8 9.500h8M8 12.500h5"/></svg>الشات</button>
+  
+  <button class="main big" id="scoreBtn"></button><p id="scoreWait" hidden></p><p id="closing" hidden></p>
+  <button class="text" id="toLobby">رجوع للغرفة وتغيير الطور</button>
+  <button class="text" data-leave>اطلع من الغرفة</button>
+</dialog>
+
+<dialog id="chat" aria-labelledby="chatTitle">
+  <header><h2 id="chatTitle">الشات</h2><b id="chatTurn" hidden>دورك الحين</b><button class="icon" id="chatClose" aria-label="سكّر الشات"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <ol id="chatList" aria-live="polite"></ol>
+  <form id="chatForm" class="row"><input id="chatText" maxlength="200" placeholder="اكتب رسالة للكل" aria-label="رسالتك" autocomplete="off" enterkeyhint="send"><button class="main">أرسل</button></form>
+</dialog>
+
+<dialog id="watch" aria-labelledby="watchTitle"><h2 id="watchTitle">المتابعين</h2>
+  <p id="watchNames"></p>
+  <p>أرسل رابط المتابعة، أو عطهم الرمز <b id="watchCode" dir="ltr"></b> ويختارون "تابع". يشوفون اللعب والنقاط والشات، <b>وورقكم كلكم</b>، فلا ترسله إلا للي تثقون فيه.</p>
+  <button class="main big" id="watchCopy">انسخ رابط المتابعة</button>
+  <form method="dialog"><button class="text">رجوع</button></form>
+</dialog>
+
+<dialog id="rules"><h2>طريقة اللعب</h2>
+  <ul>
+    <li>نلعب بورقين مع بعض (104 أوراق). بالأرض 7 أوراق مقلوبة والثامنة ظاهرة، وما فيها ولد أبداً، وكل لاعب معه 4 أوراق.</li>
+    <li>أول واحد يشيل الأرض هو بس اللي يشوف المقلوب.</li>
+    <li>يبدأ اللي على يمين الموزع. نزّل نفس رقم آخر ورقة بالأرض وتاخذها كلها. ما عندك؟ نزّل أي ورقة.</li>
+    <li>الولد يشيل اللي بالأرض. إذا الأرض فاضية، ينزل عليها مثل أي ورقة.</li>
+    <li>إذا بالأرض ورقة وحدة ونزّلت نفس رقمها، هذي تبسيرة بـ10 نقاط زيادة.</li>
+    <li>التبسيرات المميزة: عشرة ديمن على عشرة ديمن بـ30. وبـ20: ولد على ولد، إكة على إكة، واثنين شيريا على اثنين شيريا.</li>
+    <li>ورقة كل تبسيرة تبقى جنب اسم صاحبها لآخر الراوند، عشان تعرفون وش نزل.</li>
+    <li>لما تخلص أوراق الكل يوزع نفس الموزع 4 جديدة، لين يخلص الورق كله. هذا راوند، والراوند اللي بعده يوزع اللي على يمينه.</li>
+    <li>بنهاية كل راوند تنحسب النقاط: كل ولد بنقطة، كل إكة بنقطة، عشرة الديمن بـ3، اثنين الشيريا بنقطتين، وآخر شيلة بالراوند بـ3. باقي الورق ما عليه نقاط.</li>
+    <li>اللي يبقى بالأرض آخر الراوند يروح للي شال آخر مرة.</li>
+    <li>النقاط تنجمع من راوند لراوند، واللي يوصل 252 أول ياخذ القيم. إذا وصلتوا بنفس الراوند يفوز الأعلى.</li>
+    <li>طور 2v2: شريكك يجلس مقابلك، ونقاطكم تنجمع. ورق كل واحد يبقى له.</li>
+    <li>طور 1v1: نفس القوانين بين لاعبين. كل راوند 12 توزيعة بدل 6، والتوزيع مرة عليك ومرة على خصمك.</li>
+    <li>أصحابك يقدرون يتابعون القيم بالرمز أو الرابط. المتابع يشوف ورق الكل ويكتب بالشات، وزر العين يبين لكم من يتابع. إذا فصل لاعب، يقدر متابع يكمل مكانه لين يرجع أو ينتهي القيم.</li>
+  </ul>
+  <p class="credit">رسم الورق: <bdi>Chris Aguilar</bdi>، برخصة <a href="cards/COPYING.LESSER.txt" target="_blank" rel="noopener">LGPL</a>.</p>
+  <form method="dialog"><button class="main big">فهمت</button></form>
+</dialog>
+
+<dialog id="quit"><h2>تطلع من الغرفة؟</h2><p id="quitNote">إذا اللعبة بادية، الكمبيوتر يكمل مكانك.</p>
+  <div class="row"><button class="main" id="quitYes">اطلع</button><button id="quitNo">خلني فيها</button></div>
+</dialog>
+<div id="toast" role="alert"></div>
+<script src="cards.js"></script>
+<script src="sounds.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
