@@ -11,46 +11,39 @@ const store = {
 
 let ws, current = null, shown = null, queue = [], busy = false, sent = false, retry = 0, stopped = false;
 let code = (new URLSearchParams(location.search).get('r') || '').toUpperCase().slice(0, 4);
-let askWatch = !!code && new URLSearchParams(location.search).has('w'); // رابط متابعة
-let watching = !!code && (store.get('tabseera:watching', 'sessionStorage') === code || store.get('tabseera:watching:' + code) === '1');
+let watching = !!code && store.get('tabseera:watching') === code;
+let askWatch = !!code && (new URLSearchParams(location.search).has('w') || watching); // رابط متابعة أو جلسة متابع محفوظة
 let inRoom = false, stay = false, again = false;
 
 /* ---------- الاتصال ---------- */
 const tokenKey = () => 'tabseera:' + code;
-const watcherTokenKey = () => 'tabseera:watch:' + code;
-// هوية المتابع مستقلة عن هوية اللاعب وتبقى محفوظة بعد إغلاق Safari.
-const myToken = () => (watching || askWatch)
-  ? (store.get(watcherTokenKey(), 'sessionStorage') || store.get(watcherTokenKey()))
-  : (store.get(tokenKey(), 'sessionStorage') || store.get(tokenKey()));
+const watchTokenKey = () => 'tabseera:watch:' + code;
+// هوية المتابع مستقلة عن هوية اللاعب وتبقى بعد إغلاق Safari.
+const myToken = () => watching ? (store.get(watchTokenKey()) || store.get(watchTokenKey(), 'sessionStorage')) : (store.get(tokenKey(), 'sessionStorage') || store.get(tokenKey()));
 const saveToken = (t) => {
   if (watching) {
-    store.set(watcherTokenKey(), t, 'sessionStorage');
-    store.set(watcherTokenKey(), t);
+    store.set(watchTokenKey(), t);
+    store.set(watchTokenKey(), t, 'sessionStorage');
+    store.set('tabseera:watching', code);
   } else {
     store.set(tokenKey(), t, 'sessionStorage');
-    store.set(tokenKey(), t); // المتابع لا يمسح مكان لاعب على الجهاز نفسه
+    store.set(tokenKey(), t); // لا يمسح مكان لاعب بنفس الجهاز
+    store.set('tabseera:watching', null);
   }
-  store.set('tabseera:watching', watching ? code : null, 'sessionStorage');
-  store.set('tabseera:watching:' + code, watching ? '1' : null);
 };
 
 // next: اتصال جديد يجهز وراء الكواليس ويمسك مكان القديم، لأن الاستضافة تقفل كل اتصال بعد كم دقيقة
 let next = null, pending = null, outbox = [], idle = false, acted = Date.now();
-const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...((watching || askWatch) && { watch: true }) });
+const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: !watching && store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...((watching || askWatch) && { watch: true }) });
 const isOpen = () => !!ws && ws.readyState === 1;
 function connect(swap) {
   clearTimeout(connect.timer);
-  if (!swap && ws && ws.readyState < 2) return;
+  if (!swap && ((ws && ws.readyState < 2) || next)) return;
   if (!swap) acted = Date.now();
   idle = false;
   const sock = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/ws');
   if (swap) next = sock; else ws = sock;
   sock.onopen = () => {
-    if ((watching || askWatch) && document.hidden) {
-      idle = true;
-      try { sock.close(1000, 'Watcher page hidden'); } catch {}
-      return;
-    }
     if (sock === ws) { retry = 0; toast(''); }
     const first = pending || (stay && code && myToken() ? { ...joinMe(), swap: swap ? Date.now() - acted : 0 } : null);
     pending = null;
@@ -63,7 +56,8 @@ function connect(swap) {
       const old = ws;
       ws = next;
       next = null;
-      old.close();
+      retry = 0;
+      if (old && old !== ws) old.close();
       for (const x of outbox.splice(0)) send(x);
     }
     if (sock !== ws || (next && m.t === 'moved')) return;
@@ -72,13 +66,19 @@ function connect(swap) {
   sock.onclose = () => {
     if (sock === next) {
       next = null;
-      if (isOpen()) { for (const x of outbox.splice(0)) send(x); return; }
+      if (isOpen()) {
+        for (const x of outbox.splice(0)) send(x);
+        return;
+      }
       outbox = [];
+      // قد يُغلق الاتصال القديم أثناء تجهيز البديل؛ إذا فشل البديل أيضاً
+      // نبدأ إعادة الاتصال بدلاً من البقاء بلا اتصال.
     } else if (sock !== ws || next) return;
     if (stopped || idle || !(stay || pending)) return;
     sent = false;
     if (inRoom) toast('انقطع الاتصال، نحاول نرجعك…', true);
-    connect.timer = setTimeout(connect, Math.min(500 * 2 ** retry++, 500));
+    clearTimeout(connect.timer);
+    connect.timer = setTimeout(() => connect(), Math.min(500 * 2 ** retry++, 5000));
   };
 }
 function send(m) {
@@ -90,39 +90,36 @@ function send(m) {
 }
 document.addEventListener('close', (e) => { if (e.target.contains($('toast'))) document.body.append($('toast')); }, true);
 const wake = () => { if (!document.hidden && !stopped && stay && (!ws || ws.readyState > 1)) connect(); };
-// المتابع يُزال من العدد فور انتقال الصفحة للخلفية، ويعود تلقائيًا عند الرجوع.
-function suspendWatcher() {
-  if (!(watching || askWatch)) return;
-  idle = true; // امنع إعادة الاتصال أثناء وجود الصفحة بالخلفية
+document.addEventListener('visibilitychange', wake);
+// عند مغادرة صفحة المتابعة صراحةً، أبلغ السيرفر حتى لا يبقى الاسم عالقًا بالقائمة.
+// نحتفظ برمز المتابع محليًا لكي يعود بنفس الهوية إذا فتح الرابط مرة أخرى.
+addEventListener('pagehide', () => {
+  if (!watching) return;
+  stopped = true;
+  clearTimeout(connect.timer);
   pending = null;
-  if (next && next.readyState < 2) {
-    try { next.close(1000, 'Watcher inactive'); } catch {}
-    next = null;
-  }
-  if (ws && ws.readyState === 1) {
+  outbox = [];
+  if (ws && ws.readyState === WebSocket.OPEN) {
     try { ws.send(JSON.stringify({ t: 'leave', silent: true })); } catch {}
-    try { ws.close(1000, 'Watcher inactive'); } catch {}
-  } else if (ws && ws.readyState < 2) {
-    try { ws.close(1000, 'Watcher inactive'); } catch {}
+    try { ws.close(1000, 'Watcher left page'); } catch {}
+  } else if (ws) {
+    try { ws.close(); } catch {}
   }
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) suspendWatcher();
-  else wake();
+  if (next) { try { next.close(); } catch {} next = null; }
 });
-addEventListener('pointerdown', () => { if (idle && !document.hidden) wake(); });
-addEventListener('pagehide', suspendWatcher);
 addEventListener('pageshow', () => {
-  if (!document.hidden && !stopped && stay) {
-    idle = false;
-    if (!ws || ws.readyState > 1) connect();
+  if (watching && inRoom) {
+    stopped = false;
+    if (!ws || ws.readyState > WebSocket.OPEN) connect();
   }
 });
+addEventListener('pointerdown', () => { if (idle) wake(); });
 
 function forget(keepCode = '') {
   store.set(tokenKey(), null, 'sessionStorage');
   if (!keepCode && !watching) store.set(tokenKey(), null);
-  store.set('tabseera:watching', null, 'sessionStorage');
+  if (!keepCode && watching) { store.set(watchTokenKey(), null); store.set(watchTokenKey(), null, 'sessionStorage'); }
+  store.set('tabseera:watching', null);
   watching = false;
   if (!keepCode) askWatch = false; // رابط متابعة يبقى متابعة
   inRoom = stay = sent = idle = false;
@@ -146,7 +143,12 @@ function onMessage(m, swapped) {
     history.replaceState(null, '', '?r=' + code);
   } else if (m.t === 'state') {
     if (m.closeIn != null) m.closeAt = Date.now() + m.closeIn;
-    if (inRoom) { queue.push(m); drain(); }
+    if (inRoom) {
+      // أثناء الحركة نحتفظ بأحدث لقطة فقط؛ لا نعرض أدوارًا قديمة متراكمة.
+      if (busy) queue.splice(0, queue.length, m);
+      else queue.push(m);
+      drain();
+    }
   } else if (m.t === 'chatlog') setChat(m.list, again);
   else if (m.t === 'renew') { if (!next) connect(true); }
   else if (m.t === 'idle') { idle = true; if (inRoom) toast(`وقفنا الاتصال لأن ما فيه لعب. اضغط الشاشة ${watching ? 'وتكمل متابعة' : 'وترجع لمكانك'}`, true); }
@@ -187,41 +189,19 @@ addEventListener('pointerdown', () => {
 async function drain() {
   if (busy) return;
   busy = true;
-  while (queue.length) {
-    // إذا وصلت حالات متعددة أثناء حركة سابقة، اعرض أحدث حالة مباشرة.
-    // الحالة الأحدث تحتوي وضع الأوراق والدور الحاليين؛ تشغيل كل الحركات المتأخرة
-    // يجعل الواجهة تتأخر عن اللعب الحقيقي ويمنع اللاعب من التصرف في دوره.
-    const backlog = queue.length > 1;
-    const next = backlog ? queue[queue.length - 1] : queue[0];
-    queue.length = 0;
-    const ev = next.ev;
+  try {
+    while (queue.length) {
+      const next = queue.shift(), ev = next.ev;
     current = next;
-    const moves = !backlog && ev && ev.type === 'play' && shown && shown.phase === 'playing' && !document.hidden;
+    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && queue.length < 3 && !document.hidden;
     if (moves) {
       try { await animate(next); } catch (e) { console.error(e); }
       for (const el of document.querySelectorAll('.fly')) el.remove();
-    } else {
-      for (const el of document.querySelectorAll('.fly')) el.remove();
     }
     if (current !== next) continue; // طلع من الغرفة وقت الحركة
-    // لا تؤخر أحدث حالة إذا كان الطابور متراكمًا؛ اعرض النتيجة الحالية فورًا.
-    if (!backlog && shown && shown.phase === 'playing' && (next.phase === 'roundEnd' || next.phase === 'gameEnd')) {
-      await sleep(1800);
-      if (current !== next) continue;
-    }
-    // نبّه اللاعبين عن كل متابع مرة واحدة لكل غرفة، حتى لو فصل ورجع.
+    // اللاعبين يدرون إن فيه أحد يشوف ورقهم
     const came = next.you >= 0 && shown ? next.watchers.filter((n) => !shown.watchers.includes(n)) : [];
-    if (came.length) {
-      const noticeKey = `tabseera:watch-notice:${code}`;
-      let notified = [];
-      try {
-        const saved = JSON.parse(store.get(noticeKey) || '[]');
-        if (Array.isArray(saved)) notified = saved;
-      } catch { /* تخزين قديم أو غير صالح */ }
-      const fresh = [...new Set(came)].filter((name) => !notified.includes(name));
-      if (fresh.length) toast(`${fresh.join(' و')} ${fresh.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
-      store.set(noticeKey, JSON.stringify([...new Set([...notified, ...came])]));
-    }
+    if (came.length) toast(`${came.join(' و')} ${came.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
     const wasMine = shown && shown.phase === 'playing' && shown.turn === shown.you;
     sent = false;
     shown = next;
@@ -229,9 +209,12 @@ async function drain() {
     render(dealt);
     if (dealt) sfx('deal');
     if (ev && next.phase !== 'playing' && next.phase !== 'lobby') sfx('end');
-    if (next.phase === 'playing' && next.turn === next.you && !wasMine) sfx('turn');
+      if (next.phase === 'playing' && next.turn === next.you && !wasMine) sfx('turn');
+    }
+  } finally {
+    busy = false;
+    if (queue.length) queueMicrotask(drain);
   }
-  busy = false;
 }
 // مكان اللاعب حول الطاولة من جهتك: 0 أنت، 1 يمينك، 2 قبالك، 3 يسارك
 // المتابع (you = -1) يشوفها من جهة أول مكان
@@ -246,7 +229,7 @@ const glide = (el, frames, ms, easing) => {
 };
 
 async function animate(v) {
-  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 500;
+  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 430;
   // ممكن بيده ورقتين نفس الشي، فنحرك اللي ضغط عليها
   const mine = near && ($('hand').querySelector(`.played[data-card="${ev.card}"]`) || $('hand').querySelector(`[data-card="${ev.card}"]`));
   const from = (mine || spot(ev.seat, v)).getBoundingClientRect();
@@ -265,24 +248,22 @@ async function animate(v) {
   if (ev.takes) {
     const name = esc(v.seats[ev.seat].name);
     const under = ev.revealed.length ? `<br>المقلوب، تشوفه أنت بس:<span class="peek" role="img" aria-label="${ev.revealed.map(cardName).join('، ')}">${ev.revealed.map((c) => `<span class="card">${cardSVG(c)}</span>`).join('')}</span>` : '';
-    await sleep(150);
+    await sleep(500);
     if (ev.basra) sfx('basra');
     shout(ev.basra
       ? `<div class="basra">تبسيرة<strong class="phrase${ev.phraseSpecial && !ev.firstBasra ? ' special' : ''}">${esc(ev.phrase || '')}</strong></div>`
       : `<div>${me ? 'أخذت' : name + ' أخذ'} ${papers(ev.count)}${under}</div>`);
-    await sleep(ev.basra ? 900 : under ? 1200 : 500);
+    await sleep(ev.basra ? 1800 : under ? 5000 : 1200);
     const out = [{ opacity: 1 }, { transform: `${offset(spot(ev.seat, v).getBoundingClientRect())} scale(.25)`, opacity: 0.3 }];
     sfx('take');
     await Promise.all([fly, ...$('pile').children].map((el) => glide(el, out, ms, 'ease-in')));
     shout('');
   }
   if (v.phase !== 'playing') {
-    if (ev.final && Number.isInteger(ev.lastTaker) && v.seats[ev.lastTaker]) {
-      shout(`<div>آخر شيلة: <strong>3 نقاط</strong> لـ ${esc(v.seats[ev.lastTaker].name)} 🏆</div>`);
-      await sleep(3000);
-    } else {
-      await sleep(500);
-    }
+    if (ev.leftovers) {
+      shout(`<div>باقي الأرض (${papers(ev.leftovers.count)}) لآخر واحد أخذ: ${esc(v.seats[ev.leftovers.seat].name)}</div>`);
+      await sleep(1900);
+    } else await sleep(500);
     shout('');
   }
 }
@@ -458,7 +439,6 @@ function renderTable(v, dealt) {
     el.classList.toggle('off', !s.online);
     const bits = [
       v.teams && k === 2 && !watch && 'شريكك',
-      s.covered && 'بديل مؤقت',
       !s.online && 'فاصل',
       i === v.dealer && 'الموزع',
       v.round > 1 && (!v.teams ? `نقاط: ${s.total}` : watch ? `نقاط فريقه: ${teamTotal(v, i)}` : k === 0 ? `نقاط فريقك: ${teamTotal(v, i)}` : k !== 2 && `فريقهم: ${teamTotal(v, i)}`),
@@ -466,9 +446,6 @@ function renderTable(v, dealt) {
     const backs = k && watch && v.hands ? `<div class="open" role="img" aria-label="بيده: ${v.hands[i].map(cardName).join('، ') || 'ولا ورقة'}">${v.hands[i].map((c) => `<div class="card" aria-hidden="true">${cardSVG(c)}</div>`).join('')}</div>` : k ? `<div class="backs">${`<div class="card">${BACK_SVG}</div>`.repeat(s.cards)}</div>` : '';
     el.innerHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
   }
-  const absent = v.seats.find((s) => s && !s.online && !s.bot);
-  $('coverBtn').hidden = !watch || v.phase === 'gameEnd' || !absent;
-  if (absent) $('coverBtn').textContent = `كمل مكان ${absent.name}`;
   const f = v.floor, first = f.count - f.up.length;
   const backs = Math.min(f.hidden, 4 - f.up.length);
   $('pile').className = f.count ? '' : 'bare';
@@ -508,11 +485,12 @@ setInterval(() => { if ($('score').open) showClosing(); }, 1000);
 function renderScore(v) {
   const d = $('score'), host = v.host === v.you, end = v.phase === 'gameEnd';
   if (v.phase === 'playing') { if (d.open) d.close(); return; }
-  const names = v.winners.map((i) => (i === v.you ? 'أنت' : v.seats[i].name)), won = v.winners.includes(v.you);
+  const teamName = (t) => (v.you < 0 ? `${v.seats[t].name} و${v.seats[t + 2].name}` : t === v.you % 2 ? 'فريقك' : 'ضدك');
+  const won = v.teams ? v.you >= 0 && v.winners.includes(v.you % 2) : v.winners.includes(v.you);
+  const names = v.winners.map((i) => v.teams ? teamName(i) : (i === v.you ? 'أنت' : v.seats[i].name));
   $('scoreTitle').textContent = !end ? `خلص الراوند ${v.round}`
     : v.teams ? (won ? `مبروك، فزت مع ${v.seats[(v.you + 2) % 4].name}!` : `الفايزين ${names.join(' و')}`)
     : won ? 'مبروك، فزت!' : `الفايز ${names[0]}`;
-  const teamName = (t) => (v.you < 0 ? `${v.seats[t].name} و${v.seats[t + 2].name}` : t === v.you % 2 ? 'فريقك' : 'ضدك');
   const sides = (v.teams ? [0, 1] : v.seats.map((_, i) => i)).map((i) => ({
     name: v.teams ? teamName(i) : i === v.you ? 'أنت' : v.seats[i].name,
     total: v.teams ? teamTotal(v, i) : v.seats[i].total, win: v.winners.includes(i),
@@ -551,11 +529,15 @@ function enter(roomCode, watch) {
   const name = $('name').value.trim();
   if (!name) { $('name').focus(); toast('اكتب اسمك أول'); return; }
   store.set('tabseera:name', name);
-  const savedToken = roomCode
-    ? (watch ? (store.get('tabseera:watch:' + roomCode, 'sessionStorage') || store.get('tabseera:watch:' + roomCode))
-             : (store.get('tabseera:' + roomCode, 'sessionStorage') || store.get('tabseera:' + roomCode)))
-    : null;
-  send(roomCode ? { t: 'join', code: roomCode, name, watch, token: savedToken } : { t: 'create', name });
+  if (roomCode) {
+    const roomCodeClean = String(roomCode).toUpperCase();
+    // استرجع رمز هذا اللاعب لهذه الغرفة تحديدًا، حتى بعد تحديث الصفحة أو فتح الرابط مجددًا.
+    const savedToken = watch ? (store.get(`tabseera:watch:${roomCodeClean}`) || store.get(`tabseera:watch:${roomCodeClean}`, 'sessionStorage')) : (store.get(`tabseera:${roomCodeClean}`, 'sessionStorage') || store.get(`tabseera:${roomCodeClean}`));
+    if (watch) { watching = true; askWatch = true; }
+    send({ t: 'join', code: roomCodeClean, name, watch: !!watch, ...(savedToken ? { token: savedToken, ...(!watch && { resume: 'hard' }) } : {}) });
+  } else {
+    send({ t: 'create', name });
+  }
 }
 $('entry').addEventListener('submit', (e) => { e.preventDefault(); enter(code, askWatch); });
 $('goOther').addEventListener('click', () => enter(code, !askWatch));
@@ -567,7 +549,6 @@ const byCode = (watch) => {
 $('joinBtn').addEventListener('click', () => byCode(false));
 $('watchBtn').addEventListener('click', () => byCode(true));
 $('sitBtn').addEventListener('click', () => send({ t: 'sit' }));
-$('coverBtn').addEventListener('click', () => send({ t: 'cover' }));
 $('eye').addEventListener('click', () => $('watch').showModal());
 $('watchCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(`${location.origin}/?r=${shown.code}&w`); $('watchCopy').textContent = 'انتسخ'; } catch { toast('ما انتسخ، عطهم الرمز'); }
