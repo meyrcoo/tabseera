@@ -282,7 +282,7 @@ const glide = (el, frames, ms, easing) => {
 
 async function animate(v, epoch = motionEpoch) {
   const active = () => epoch === motionEpoch;
-  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 650;
+  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 500;
   // ممكن بيده ورقتين نفس الشي، فنحرك اللي ضغط عليها
   const mine = near && ($('hand').querySelector(`.played[data-card="${ev.card}"]`) || $('hand').querySelector(`[data-card="${ev.card}"]`));
   const from = (mine || spot(ev.seat, v)).getBoundingClientRect();
