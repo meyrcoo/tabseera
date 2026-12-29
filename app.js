@@ -31,7 +31,7 @@ const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabs
 const isOpen = () => !!ws && ws.readyState === 1;
 function connect(swap) {
   clearTimeout(connect.timer);
-  if (!swap && ws && ws.readyState < 2) return;
+  if (!swap && ((ws && ws.readyState < 2) || next)) return;
   if (!swap) acted = Date.now();
   idle = false;
   const sock = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/ws');
@@ -49,7 +49,8 @@ function connect(swap) {
       const old = ws;
       ws = next;
       next = null;
-      old.close();
+      retry = 0;
+      if (old && old !== ws) old.close();
       for (const x of outbox.splice(0)) send(x);
     }
     if (sock !== ws || (next && m.t === 'moved')) return;
@@ -58,13 +59,19 @@ function connect(swap) {
   sock.onclose = () => {
     if (sock === next) {
       next = null;
-      if (isOpen()) { for (const x of outbox.splice(0)) send(x); return; }
+      if (isOpen()) {
+        for (const x of outbox.splice(0)) send(x);
+        return;
+      }
       outbox = [];
+      // قد يُغلق الاتصال القديم أثناء تجهيز البديل؛ إذا فشل البديل أيضاً
+      // نبدأ إعادة الاتصال بدلاً من البقاء بلا اتصال.
     } else if (sock !== ws || next) return;
     if (stopped || idle || !(stay || pending)) return;
     sent = false;
     if (inRoom) toast('انقطع الاتصال، نحاول نرجعك…', true);
-    connect.timer = setTimeout(connect, Math.min(500 * 2 ** retry++, 5000));
+    clearTimeout(connect.timer);
+    connect.timer = setTimeout(() => connect(), Math.min(500 * 2 ** retry++, 5000));
   };
 }
 function send(m) {
@@ -107,10 +114,9 @@ function onMessage(m, swapped) {
   } else if (m.t === 'state') {
     if (m.closeIn != null) m.closeAt = Date.now() + m.closeIn;
     if (inRoom) {
-      // إذا تراكمت تحديثات الحالة أثناء الحركة، نحتفظ بأحدث حالة فقط
-      // حتى لا يعرض العميل أدوارًا قديمة متأخرة.
-      if (busy && queue.length >= 2) queue.splice(0, queue.length);
-      queue.push(m);
+      // أثناء الحركة نحتفظ بأحدث لقطة فقط؛ لا نعرض أدوارًا قديمة متراكمة.
+      if (busy) queue.splice(0, queue.length, m);
+      else queue.push(m);
       drain();
     }
   } else if (m.t === 'chatlog') setChat(m.list, again);
@@ -153,10 +159,11 @@ addEventListener('pointerdown', () => {
 async function drain() {
   if (busy) return;
   busy = true;
-  while (queue.length) {
-    const next = queue.shift(), ev = next.ev;
+  try {
+    while (queue.length) {
+      const next = queue.shift(), ev = next.ev;
     current = next;
-    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && queue.length < 3 && !document.hidden;
+    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && queue.length === 0 && !document.hidden;
     if (moves) {
       try { await animate(next); } catch (e) { console.error(e); }
       for (const el of document.querySelectorAll('.fly')) el.remove();
@@ -172,9 +179,12 @@ async function drain() {
     render(dealt);
     if (dealt) sfx('deal');
     if (ev && next.phase !== 'playing' && next.phase !== 'lobby') sfx('end');
-    if (next.phase === 'playing' && next.turn === next.you && !wasMine) sfx('turn');
+      if (next.phase === 'playing' && next.turn === next.you && !wasMine) sfx('turn');
+    }
+  } finally {
+    busy = false;
+    if (queue.length) queueMicrotask(drain);
   }
-  busy = false;
 }
 // مكان اللاعب حول الطاولة من جهتك: 0 أنت، 1 يمينك، 2 قبالك، 3 يسارك
 // المتابع (you = -1) يشوفها من جهة أول مكان
@@ -189,7 +199,7 @@ const glide = (el, frames, ms, easing) => {
 };
 
 async function animate(v) {
-  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 430;
+  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 560;
   // ممكن بيده ورقتين نفس الشي، فنحرك اللي ضغط عليها
   const mine = near && ($('hand').querySelector(`.played[data-card="${ev.card}"]`) || $('hand').querySelector(`[data-card="${ev.card}"]`));
   const from = (mine || spot(ev.seat, v)).getBoundingClientRect();
@@ -399,7 +409,6 @@ function renderTable(v, dealt) {
     el.classList.toggle('off', !s.online);
     const bits = [
       v.teams && k === 2 && !watch && 'شريكك',
-      s.covered && 'بديل مؤقت',
       !s.online && 'فاصل',
       i === v.dealer && 'الموزع',
       v.round > 1 && (!v.teams ? `نقاط: ${s.total}` : watch ? `نقاط فريقه: ${teamTotal(v, i)}` : k === 0 ? `نقاط فريقك: ${teamTotal(v, i)}` : k !== 2 && `فريقهم: ${teamTotal(v, i)}`),
@@ -407,9 +416,6 @@ function renderTable(v, dealt) {
     const backs = k && watch && v.hands ? `<div class="open" role="img" aria-label="بيده: ${v.hands[i].map(cardName).join('، ') || 'ولا ورقة'}">${v.hands[i].map((c) => `<div class="card" aria-hidden="true">${cardSVG(c)}</div>`).join('')}</div>` : k ? `<div class="backs">${`<div class="card">${BACK_SVG}</div>`.repeat(s.cards)}</div>` : '';
     el.innerHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
   }
-  const absent = v.seats.find((s) => s && !s.online && !s.bot);
-  $('coverBtn').hidden = !watch || v.phase === 'gameEnd' || !absent;
-  if (absent) $('coverBtn').textContent = `كمل مكان ${absent.name}`;
   const f = v.floor, first = f.count - f.up.length;
   const backs = Math.min(f.hidden, 4 - f.up.length);
   $('pile').className = f.count ? '' : 'bare';
@@ -449,11 +455,12 @@ setInterval(() => { if ($('score').open) showClosing(); }, 1000);
 function renderScore(v) {
   const d = $('score'), host = v.host === v.you, end = v.phase === 'gameEnd';
   if (v.phase === 'playing') { if (d.open) d.close(); return; }
-  const names = v.winners.map((i) => (i === v.you ? 'أنت' : v.seats[i].name)), won = v.winners.includes(v.you);
+  const teamName = (t) => (v.you < 0 ? `${v.seats[t].name} و${v.seats[t + 2].name}` : t === v.you % 2 ? 'فريقك' : 'ضدك');
+  const won = v.teams ? v.you >= 0 && v.winners.includes(v.you % 2) : v.winners.includes(v.you);
+  const names = v.winners.map((i) => v.teams ? teamName(i) : (i === v.you ? 'أنت' : v.seats[i].name));
   $('scoreTitle').textContent = !end ? `خلص الراوند ${v.round}`
     : v.teams ? (won ? `مبروك، فزت مع ${v.seats[(v.you + 2) % 4].name}!` : `الفايزين ${names.join(' و')}`)
     : won ? 'مبروك، فزت!' : `الفايز ${names[0]}`;
-  const teamName = (t) => (v.you < 0 ? `${v.seats[t].name} و${v.seats[t + 2].name}` : t === v.you % 2 ? 'فريقك' : 'ضدك');
   const sides = (v.teams ? [0, 1] : v.seats.map((_, i) => i)).map((i) => ({
     name: v.teams ? teamName(i) : i === v.you ? 'أنت' : v.seats[i].name,
     total: v.teams ? teamTotal(v, i) : v.seats[i].total, win: v.winners.includes(i),
@@ -504,7 +511,6 @@ const byCode = (watch) => {
 $('joinBtn').addEventListener('click', () => byCode(false));
 $('watchBtn').addEventListener('click', () => byCode(true));
 $('sitBtn').addEventListener('click', () => send({ t: 'sit' }));
-$('coverBtn').addEventListener('click', () => send({ t: 'cover' }));
 $('eye').addEventListener('click', () => $('watch').showModal());
 $('watchCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(`${location.origin}/?r=${shown.code}&w`); $('watchCopy').textContent = 'انتسخ'; } catch { toast('ما انتسخ، عطهم الرمز'); }
