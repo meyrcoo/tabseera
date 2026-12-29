@@ -170,21 +170,25 @@ function join(ws, m, room) {
   if (!watch && seat < 0) return send(ws, { t: 'error', msg: 'الغرفة مليانة. ادخل كمتابع.' });
   const oldSeat = !watch && seat >= 0 ? room.seats[seat] : null;
   if (oldSeat && oldSeat.token === m.token) name = oldSeat.name;
-  const t = watch ? token() : (oldSeat?.token || token());
+  const existingWatcher = watch && m.token ? room.watchers.find((w) => w.token === m.token) : null;
+  const t = watch ? (existingWatcher?.token || token()) : (oldSeat?.token || token());
   if (!watch) room.seats[seat] = {
     ...oldSeat, name, token: oldSeat?.token || t, online: true,
     total: oldSeat?.total || 0, hand: oldSeat?.hand || [],
     basra: oldSeat?.basra || [], bot: false,
   };
   const client = { seat, watch, token: t, name };
-  // اربط الاتصال الجديد بالمقعد أولاً، ثم أغلق أي اتصال قديم يحمل الرمز نفسه.
-  // عند إغلاق القديم سيرى معالج close أن الاتصال الجديد ما زال يملك المقعد، فلا يحرره.
-  const replaced = [...room.clients.entries()].filter(([peer, pc]) => peer !== ws && !watch && !pc.watch && pc.token === t);
+  // اربط الهوية نفسها بالاتصال الجديد قبل إغلاق الاتصال السابق، سواء كان لاعبًا أو متابعًا.
+  const replaced = [...room.clients.entries()].filter(([peer, pc]) => peer !== ws && pc.watch === watch && pc.token === t);
   room.clients.set(ws, client);
   for (const [peer] of replaced) {
     try { peer.close(4001, 'Session resumed on another connection'); } catch {}
   }
-  if (watch) room.watchers.push({ token: t, name });
+  if (watch) {
+    const wi = room.watchers.findIndex((w) => w.token === t);
+    if (wi >= 0) room.watchers[wi] = { ...room.watchers[wi], name, token: t };
+    else room.watchers.push({ token: t, name });
+  }
   seatMessage(ws, room, client);
   send(ws, { t: 'chatlog', list: room.chat.map((x) => ({ ...x, mine: x.token === t })) });
   sendState(room);
@@ -408,7 +412,10 @@ wss.on('connection', (ws) => {
     const room = roomOf(ws), c = room && room.clients.get(ws);
     if (!room || !c) return;
     room.clients.delete(ws);
-    if (c.watch) room.watchers = room.watchers.filter((w) => w.token !== c.token);
+    if (c.watch) {
+      const stillConnected = [...room.clients.values()].some((x) => x.watch && x.token === c.token);
+      if (!stillConnected) room.watchers = room.watchers.filter((w) => w.token !== c.token);
+    }
     void withRoomLock(room.code, (fresh) => {
       if (!c.watch && fresh.seats[c.seat]) {
         const resumed = [...fresh.clients.values()].some((x) => !x.watch && x.token === c.token);
