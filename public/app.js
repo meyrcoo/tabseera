@@ -14,6 +14,21 @@ let code = (new URLSearchParams(location.search).get('r') || '').toUpperCase().s
 let askWatch = !!code && new URLSearchParams(location.search).has('w'); // رابط متابعة
 let watching = !!code && (store.get('tabseera:watching', 'sessionStorage') === code || store.get('tabseera:watching:' + code) === '1');
 let inRoom = false, stay = false, again = false;
+// عند استعادة جلسة بعد تحديث الصفحة: أخفِ الواجهة حتى تصل لقطة الغرفة، ولا تعِد تشغيل حركات قديمة.
+let booting = false, hydrated = false, bootScreen = null;
+function beginBoot() {
+  booting = true;
+  bootScreen = document.createElement('div');
+  bootScreen.id = 'roomBoot';
+  bootScreen.textContent = 'نرجّعك للغرفة…';
+  bootScreen.style.cssText = 'position:fixed;inset:0;z-index:99999;display:grid;place-items:center;background:var(--felt,#123f32);color:#fff;font:600 17px system-ui,sans-serif;';
+  document.body.append(bootScreen);
+}
+function endBoot() {
+  booting = false;
+  if (bootScreen) bootScreen.remove();
+  bootScreen = null;
+}
 
 /* ---------- الاتصال ---------- */
 const tokenKey = () => 'tabseera:' + code;
@@ -146,7 +161,19 @@ function onMessage(m, swapped) {
     history.replaceState(null, '', '?r=' + code);
   } else if (m.t === 'state') {
     if (m.closeIn != null) m.closeAt = Date.now() + m.closeIn;
-    if (inRoom) { queue.push(m); drain(); }
+    if (inRoom) {
+      if (booting && !hydrated) {
+        // أول حالة بعد إعادة التحميل هي لقطة حالية، وليست حركة جديدة؛ اعرضها مباشرة.
+        hydrated = true;
+        queue.length = 0;
+        current = shown = m;
+        endBoot();
+        render(false);
+        return;
+      }
+      queue.push(m);
+      drain();
+    }
   } else if (m.t === 'chatlog') setChat(m.list, again);
   else if (m.t === 'renew') { if (!next) connect(true); }
   else if (m.t === 'idle') { idle = true; if (inRoom) toast(`وقفنا الاتصال لأن ما فيه لعب. اضغط الشاشة ${watching ? 'وتكمل متابعة' : 'وترجع لمكانك'}`, true); }
@@ -154,6 +181,7 @@ function onMessage(m, swapped) {
   else if (m.t === 'react') { if (shown) popReaction(m.seat, m.id); }
   else if (m.t === 'error') {
     sent = false;
+    if (booting) { endBoot(); render(); }
     toast(m.msg);
     if (shown && shown.phase === 'playing' && !busy) renderHand(shown);
   } else if (m.t === 'gone' || m.t === 'left') {
@@ -642,6 +670,10 @@ $('fan').innerHTML = ['7d', 'Qs', 'Jh', 'Kc', '7s'].map((c, i) => `<div class="c
 showSound();
 showTheme();
 stay = !!(code && myToken());
-render();
-if (stay) connect();
+if (stay) {
+  beginBoot();
+  connect();
+} else {
+  render();
+}
 }
