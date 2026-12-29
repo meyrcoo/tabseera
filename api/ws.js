@@ -66,7 +66,7 @@ function ensureRoundScores(room) {
 function makeRoom(name, ws) {
   let code; do { code = code4(); } while (rooms.has(code));
   const room = {
-    code, host: 0, hostToken: null, mode: '2v2', teams: true, phase: 'lobby', round: 0, deals: 0, allDeals: 6,
+    code, host: 0, hostToken: null, mode: '2v2', teams: true, phase: 'lobby', closeAt: null, round: 0, deals: 0, allDeals: 6,
     dealer: 0, turn: 0, target: 252, deck: [], floor: [], visibleAt: 0, lastTaker: 0,
     watchers: [], chat: [], events: [], eventSeq: 0, localSeen: 0, basraCount: 0, lastBasraPhrase: '', winners: [], seats: Array(4).fill(null), clients: new Map(), scores: Array(4).fill(null).map(emptyScore), roundScores: Array(4).fill(null).map(emptyScore),
   };
@@ -114,6 +114,26 @@ async function withRoomLock(code, work) {
     await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [key], [owner]);
   }
 }
+async function expireRoom(code) {
+  const key = roomKey(code), lockKey = `tabseera:lock:${code}`, owner = token();
+  if (!await redis.set(lockKey, owner, { nx: true, px: 5000 })) return false;
+  try {
+    const data = await redis.get(key);
+    if (!data || !data.closeAt || Date.now() < Number(data.closeAt)) return false;
+    await redis.del(key);
+    const room = rooms.get(code);
+    if (room) {
+      for (const [peer] of room.clients) {
+        send(peer, { t: 'gone', why: 'ended' });
+        peer.close();
+      }
+      rooms.delete(code);
+    }
+    return true;
+  } finally {
+    await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [lockKey], [owner]);
+  }
+}
 const cleanName = (s) => String(s || 'لاعب').trim().slice(0, 14) || 'لاعب';
 function roomOf(ws) { for (const room of rooms.values()) if (room.clients.has(ws)) return room; return null; }
 function watchers(room) { return room.watchers || []; }
@@ -122,9 +142,10 @@ function sendState(room, ev = null, revealedSeat = -1) {
     const you = client.watch ? -1 : client.seat;
     const state = {
       t: 'state', code: room.code, phase: room.phase, mode: room.mode, teams: room.teams,
+      closeIn: room.closeAt ? Math.max(0, room.closeAt - Date.now()) : null,
       host: room.host, you, round: room.round, deals: room.deals, allDeals: room.allDeals,
       dealer: room.dealer, turn: room.turn, target: room.target,
-      seats: room.seats.map((s) => s && ({ name: s.name, online: !!s.online, covered: !!s.coverToken, total: s.total, cards: s.hand.length, basra: [...s.basra], bot: !!s.bot })),
+      seats: room.seats.map((s) => s && ({ name: s.name, online: !!s.online, total: s.total, cards: s.hand.length, basra: [...s.basra], bot: !!s.bot })),
       watchers: watchers(room).map((w) => w.name || 'متابع'),
       floor: { count: room.floor.length, hidden: room.visibleAt, up: room.floor.slice(room.visibleAt) },
       hand: !client.watch && room.seats[client.seat] ? [...room.seats[client.seat].hand] : [],
@@ -140,27 +161,22 @@ function seatMessage(ws, room, client) { send(ws, { t: 'seat', code: room.code, 
 function join(ws, m, room) {
   let name = cleanName(m.name || (m.watch ? 'متابع' : 'لاعب'));
   let seat = Number.isInteger(m.seat) ? m.seat : -1;
-  if (m.token) seat = room.seats.findIndex((s) => s?.token === m.token || s?.coverToken === m.token);
+  if (m.token) seat = room.seats.findIndex((s) => s?.token === m.token);
   let watch = !!m.watch;
   if (!watch && seat < 0) {
-    const returning = room.seats.map((s, i) => ({ s, i })).filter(({ s }) => s && (!s.online || s.coverToken) && !s.bot && s.name === name);
+    const returning = room.seats.map((s, i) => ({ s, i })).filter(({ s }) => s && !s.online && !s.bot && s.name === name);
     seat = returning.length === 1 ? returning[0].i : room.seats.findIndex((s) => !s);
   }
   if (!watch && seat < 0) return send(ws, { t: 'error', msg: 'الغرفة مليانة. ادخل كمتابع.' });
   const oldSeat = !watch && seat >= 0 ? room.seats[seat] : null;
-  const coverResume = !!oldSeat?.coverToken && oldSeat.coverToken === m.token;
-  if (oldSeat && (oldSeat.token === m.token || (oldSeat.coverToken && oldSeat.name === name))) name = oldSeat.name;
-  if (oldSeat?.coverToken && !coverResume) {
-    for (const [peer, pc] of room.clients) {
-      if (!pc.cover || pc.seat !== seat || pc.token !== oldSeat.coverToken) continue;
-      pc.watch = true; pc.cover = false; pc.seat = -1;
-      room.watchers.push({ token: pc.token, name: pc.name || 'متابع' });
-      seatMessage(peer, room, pc);
-    }
-  }
-  const t = watch ? token() : coverResume ? m.token : (oldSeat?.token || token());
-  if (!watch) room.seats[seat] = { ...oldSeat, name, token: oldSeat?.token || t, online: true, total: oldSeat?.total || 0, hand: oldSeat?.hand || [], basra: oldSeat?.basra || [], bot: false, coverToken: coverResume ? m.token : null, coverName: coverResume ? (oldSeat.coverName || cleanName(m.name)) : null };
-  const client = { seat, watch, token: t, name: coverResume ? (oldSeat.coverName || cleanName(m.name)) : name, cover: coverResume };
+  if (oldSeat && oldSeat.token === m.token) name = oldSeat.name;
+  const t = watch ? token() : (oldSeat?.token || token());
+  if (!watch) room.seats[seat] = {
+    ...oldSeat, name, token: oldSeat?.token || t, online: true,
+    total: oldSeat?.total || 0, hand: oldSeat?.hand || [],
+    basra: oldSeat?.basra || [], bot: false,
+  };
+  const client = { seat, watch, token: t, name };
   room.clients.set(ws, client);
   if (watch) room.watchers.push({ token: t, name });
   seatMessage(ws, room, client);
@@ -175,21 +191,8 @@ function scoreCard(id) {
   if (rank === '2' && suit === 'c') return ['two', 2];
   return ['', 0];
 }
-function takeFloor(room, seat, played) {
-  const before = [...room.floor];
-  const basra = before.length === 1 && before[0].slice(0, -1) === played.slice(0, -1);
-  let bonus = 0;
-  if (basra) {
-    bonus = 10;
-    if (played === '10d' && before[0] === '10d') bonus = 30;
-    if ((played.startsWith('J') && before[0].startsWith('J')) || (played.startsWith('A') && before[0].startsWith('A')) || (played === '2c' && before[0] === '2c')) bonus = 20;
-    room.scores[seat].basra += bonus; room.scores[seat].score += bonus; room.seats[seat].basra.push(played);
-    ensureRoundScores(room); room.roundScores[seat].basra += bonus;
-  }
-  room.floor = []; room.visibleAt = 0; room.lastTaker = seat;
-  return { type: 'play', seat, card: played, takes: true, count: before.length + 1, basra: bonus, revealed: before.slice(0, room.visibleAt) };
-}
 function beginRound(room, evType = 'start') {
+  room.closeAt = null;
   room.round += 1;
   room.roundScores = room.seats.map(emptyScore);
   room.phase = 'playing'; room.deals = 1; room.allDeals = room.mode === '1v1' ? 12 : 6;
@@ -224,22 +227,12 @@ function finishRound(room, leftovers = null) {
   }
   if (room.seats[room.lastTaker]) { room.scores[room.lastTaker].last += 3; room.scores[room.lastTaker].score += 3; room.roundScores[room.lastTaker].last += 3; }
   room.seats.forEach((s, i) => { s.total = room.scores[i].score; });
-  const totals = room.teams ? [room.seats[0].total, room.seats[1].total] : room.seats.map((s) => s.total);
+  const totals = room.teams
+    ? [room.seats[0].total + room.seats[2].total, room.seats[1].total + room.seats[3].total]
+    : room.seats.map((s) => s.total);
   const high = Math.max(...totals); room.winners = totals.map((n, i) => n === high && n >= room.target ? i : -1).filter((i) => i >= 0);
   room.phase = room.winners.length ? 'gameEnd' : 'roundEnd';
-  if (room.phase === 'gameEnd') {
-    for (let i = 0; i < room.seats.length; i++) {
-      const s = room.seats[i];
-      if (!s?.coverToken) continue;
-      for (const [peer, pc] of room.clients) {
-        if (!pc.cover || pc.seat !== i || pc.token !== s.coverToken) continue;
-        pc.watch = true; pc.cover = false; pc.seat = -1;
-        room.watchers.push({ token: pc.token, name: pc.name || 'متابع' });
-        seatMessage(peer, room, pc);
-      }
-      s.online = false; s.coverToken = null; s.coverName = null;
-    }
-  }
+  room.closeAt = room.phase === 'gameEnd' ? Date.now() + 10 * 60 * 1000 : null;
   sendState(room, { type: 'end', leftovers });
 }
 function play(room, seat, id) {
@@ -344,7 +337,7 @@ function handle(ws, m, room) {
   if (m.t === 'next' && seat === room.host && room.phase === 'roundEnd') {
     room.captured = Array.from({ length: room.seats.length }, () => []); beginRound(room, 'start'); return;
   }
-  if (m.t === 'lobby' && seat === room.host) { room.phase = 'lobby'; room.round = 0; room.seats.forEach((s) => { s.hand=[];s.basra=[]; }); sendLobby(room); return; }
+  if (m.t === 'lobby' && seat === room.host) { room.phase = 'lobby'; room.closeAt = null; room.round = 0; room.seats.forEach((s) => { s.hand=[];s.basra=[]; }); sendLobby(room); return; }
   if (m.t === 'leave') {
     // Tell the departing browser to clear its room state before removing the socket.
     // Without this acknowledgement the client stays on the table waiting for `left`.
@@ -353,7 +346,6 @@ function handle(ws, m, room) {
     if (c.watch) room.watchers = room.watchers.filter((w) => w.token !== c.token);
     if (!c.watch && room.seats[seat]) {
       room.seats[seat].online = false;
-      if (c.cover && room.seats[seat].coverToken === c.token) { room.seats[seat].coverToken = null; room.seats[seat].coverName = null; }
     }
     if (!room.clients.size) rooms.delete(room.code); else sendState(room);
     return;
@@ -361,17 +353,6 @@ function handle(ws, m, room) {
   if (m.t === 'sit' && c.watch) {
     const i = room.seats.findIndex((s) => !s || s.bot);
     if (i >= 0) { const t = token(); room.watchers = room.watchers.filter((w) => w.token !== c.token); room.seats[i] = { name: c.name || 'لاعب', token: t, online: true, total: 0, hand: [], basra: [], bot: false }; c.watch = false; c.seat = i; c.token = t; seatMessage(ws, room, c); sendState(room); }
-    return;
-  }
-  if (m.t === 'cover' && c.watch && room.phase !== 'gameEnd') {
-    const i = room.seats.findIndex((s) => s && !s.online && !s.bot);
-    if (i >= 0) {
-      const seatData = room.seats[i];
-      seatData.coverToken = c.token; seatData.coverName = c.name || 'متابع'; seatData.online = true;
-      c.watch = false; c.cover = true; c.seat = i;
-      room.watchers = room.watchers.filter((w) => w.token !== c.token);
-      seatMessage(ws, room, c); sendState(room);
-    }
     return;
   }
   if (m.t === 'kick' && seat === room.host && room.seats[m.seat] && m.seat !== seat) {
@@ -408,7 +389,7 @@ wss.on('connection', (ws) => {
         const room = roomOf(ws);
         if (!room) return send(ws, { t: 'error', msg: 'ادخل غرفة أول.' });
         await withRoomLock(room.code, (fresh) => handle(ws, m, fresh));
-      } catch (error) {
+      }  catch (error) {
   console.error('WebSocket Error:', error);
   send(ws, {
     t: 'error',
@@ -427,7 +408,6 @@ wss.on('connection', (ws) => {
         const resumed = [...fresh.clients.values()].some((x) => !x.watch && x.token === c.token);
         if (!resumed) {
           fresh.seats[c.seat].online = false;
-          if (c.cover && fresh.seats[c.seat].coverToken === c.token) { fresh.seats[c.seat].coverToken = null; fresh.seats[c.seat].coverName = null; }
         }
       }
       sendState(fresh);
@@ -441,24 +421,23 @@ setInterval(() => {
     for (const room of rooms.values()) {
       try {
         const shared = await redis.get(roomKey(room.code));
-        if (shared && Number(shared.revision || 0) > Number(room.revision || 0)) {
+        if (!shared) {
+          if (room.closeAt && Date.now() >= Number(room.closeAt)) {
+            for (const [peer] of room.clients) {
+              send(peer, { t: 'gone', why: 'ended' });
+              peer.close();
+            }
+            rooms.delete(room.code);
+          }
+          continue;
+        }
+        if (shared.closeAt && Date.now() >= Number(shared.closeAt)) {
+          await expireRoom(room.code);
+          continue;
+        }
+        if (Number(shared.revision || 0) > Number(room.revision || 0)) {
           const seen = Number(room.localSeen || 0);
           applyRoom(room, shared);
-          const returned = [];
-          for (const [peer, client] of room.clients) {
-            if (!client.cover || (room.phase !== 'gameEnd' && room.seats[client.seat]?.coverToken === client.token)) continue;
-            client.watch = true; client.cover = false; client.seat = -1;
-            const watcher = { token: client.token, name: client.name || 'متابع' };
-            if (!room.watchers.some((w) => w.token === watcher.token)) room.watchers.push(watcher);
-            seatMessage(peer, room, client);
-            returned.push(watcher);
-          }
-          if (returned.length) {
-            await withRoomLock(room.code, (fresh) => {
-              for (const watcher of returned) if (!fresh.watchers.some((w) => w.token === watcher.token)) fresh.watchers.push(watcher);
-              sendState(fresh);
-            });
-          }
           for (const event of (room.events || []).filter((x) => Number(x.seq || 0) > seen)) {
             for (const [peer, client] of room.clients) {
               if (client.token === event.token) continue;
