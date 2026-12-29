@@ -74,8 +74,8 @@ function makeRoom(name, ws) {
     dealer: 0, turn: 0, target: 252, deck: [], floor: [], visibleAt: 0, lastTaker: 0,
     watchers: [], chat: [], events: [], eventSeq: 0, localSeen: 0, basraCount: 0, lastBasraPhrase: '', winners: [], seats: Array(4).fill(null), clients: new Map(), scores: Array(4).fill(null).map(emptyScore), roundScores: Array(4).fill(null).map(emptyScore),
   };
-  const t = token(); room.hostToken = t; room.seats[0] = { name: cleanName(name), token: t, online: true, total: 0, hand: [], basra: [], bot: false };
-  room.clients.set(ws, { seat: 0, watch: false, token: t }); rooms.set(code, room);
+  const t = token(); room.hostToken = t; room.seats[0] = { name: cleanName(name), token: t, connId: ws.watcherConnId, online: true, total: 0, hand: [], basra: [], bot: false };
+  room.clients.set(ws, { seat: 0, watch: false, token: t, connId: ws.watcherConnId }); rooms.set(code, room);
   return { room, t };
 }
 function serialRoom(room) {
@@ -176,12 +176,13 @@ function join(ws, m, room) {
   if (oldSeat && oldSeat.token === m.token) name = oldSeat.name;
   const existingWatcher = watch && m.token ? room.watchers.find((w) => w.token === m.token) : null;
   const t = watch ? (existingWatcher?.token || m.token || token()) : (oldSeat?.token || token());
+  const connId = ws.watcherConnId;
   if (!watch) room.seats[seat] = {
-    ...oldSeat, name, token: oldSeat?.token || t, online: true,
+    ...oldSeat, name, token: oldSeat?.token || t, connId, online: true,
     total: oldSeat?.total || 0, hand: oldSeat?.hand || [],
     basra: oldSeat?.basra || [], bot: false,
   };
-  const client = { seat, watch, token: t, name, connId: ws.watcherConnId };
+  const client = { seat, watch, token: t, name, connId };
   // اربط الهوية نفسها بالاتصال الجديد قبل إغلاق الاتصال السابق، سواء كان لاعبًا أو متابعًا.
   const replaced = [...room.clients.entries()].filter(([peer, pc]) => peer !== ws && pc.watch === watch && pc.token === t);
   room.clients.set(ws, client);
@@ -363,8 +364,8 @@ function handle(ws, m, room) {
       const stillConnected = [...room.clients.values()].some((x) => x.watch && x.token === c.token);
       if (!stillConnected) room.watchers = room.watchers.filter((w) => w.token !== c.token);
     }
-    if (!c.watch && room.seats[seat]) {
-      const resumed = [...room.clients.values()].some((x) => !x.watch && x.token === c.token);
+    if (!c.watch && room.seats[seat]?.connId === c.connId) {
+      const resumed = [...room.clients.values()].some((x) => !x.watch && x.token === c.token && x.connId === c.connId);
       if (!resumed) room.seats[seat].online = false;
     }
     if (!room.clients.size) rooms.delete(room.code); else sendState(room);
@@ -372,7 +373,7 @@ function handle(ws, m, room) {
   }
   if (m.t === 'sit' && c.watch) {
     const i = room.seats.findIndex((s) => !s || s.bot);
-    if (i >= 0) { const t = token(); room.watchers = room.watchers.filter((w) => w.token !== c.token); room.seats[i] = { name: c.name || 'لاعب', token: t, online: true, total: 0, hand: [], basra: [], bot: false }; c.watch = false; c.seat = i; c.token = t; seatMessage(ws, room, c); sendState(room); }
+    if (i >= 0) { const t = token(); room.watchers = room.watchers.filter((w) => w.token !== c.token); room.seats[i] = { name: c.name || 'لاعب', token: t, connId: c.connId, online: true, total: 0, hand: [], basra: [], bot: false }; c.watch = false; c.seat = i; c.token = t; seatMessage(ws, room, c); sendState(room); }
     return;
   }
   if (m.t === 'kick' && seat === room.host && room.seats[m.seat] && m.seat !== seat) {
@@ -433,8 +434,8 @@ wss.on('connection', (ws) => {
           fresh.watchers = (fresh.watchers || []).filter((w) => w.token !== c.token || (w.connId && w.connId !== c.connId));
         }
       }
-      if (!c.watch && fresh.seats[c.seat]) {
-        const resumed = [...fresh.clients.values()].some((x) => !x.watch && x.token === c.token);
+      if (!c.watch && fresh.seats[c.seat]?.connId === c.connId) {
+        const resumed = [...fresh.clients.values()].some((x) => !x.watch && x.token === c.token && x.connId === c.connId);
         if (!resumed) {
           fresh.seats[c.seat].online = false;
         }
