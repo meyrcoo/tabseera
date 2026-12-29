@@ -265,12 +265,12 @@ async function animate(v) {
   if (ev.takes) {
     const name = esc(v.seats[ev.seat].name);
     const under = ev.revealed.length ? `<br>المقلوب، تشوفه أنت بس:<span class="peek" role="img" aria-label="${ev.revealed.map(cardName).join('، ')}">${ev.revealed.map((c) => `<span class="card">${cardSVG(c)}</span>`).join('')}</span>` : '';
-    await sleep(500);
+    await sleep(150);
     if (ev.basra) sfx('basra');
     shout(ev.basra
       ? `<div class="basra">تبسيرة<strong class="phrase${ev.phraseSpecial && !ev.firstBasra ? ' special' : ''}">${esc(ev.phrase || '')}</strong></div>`
       : `<div>${me ? 'أخذت' : name + ' أخذ'} ${papers(ev.count)}${under}</div>`);
-    await sleep(ev.basra ? 2600 : under ? 5000 : 1800);
+    await sleep(ev.basra ? 900 : under ? 1200 : 500);
     const out = [{ opacity: 1 }, { transform: `${offset(spot(ev.seat, v).getBoundingClientRect())} scale(.25)`, opacity: 0.3 }];
     sfx('take');
     await Promise.all([fly, ...$('pile').children].map((el) => glide(el, out, ms, 'ease-in')));
