@@ -349,9 +349,9 @@ function handle(ws, m, room) {
   }
   if (m.t === 'lobby' && seat === room.host) { room.phase = 'lobby'; room.closeAt = null; room.round = 0; room.seats.forEach((s) => { s.hand=[];s.basra=[]; }); sendLobby(room); return; }
   if (m.t === 'leave') {
-    // Tell the departing browser to clear its room state before removing the socket.
-    // Without this acknowledgement the client stays on the table waiting for `left`.
-    send(ws, { t: 'left' });
+    // A pagehide cleanup is silent: the page is leaving, but its saved watcher
+    // token must remain in browser storage for a later return.
+    if (!m.silent) send(ws, { t: 'left' });
     room.clients.delete(ws);
     if (c.watch) room.watchers = room.watchers.filter((w) => w.token !== c.token);
     if (!c.watch && room.seats[seat]) {
