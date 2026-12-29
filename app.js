@@ -91,6 +91,28 @@ function send(m) {
 document.addEventListener('close', (e) => { if (e.target.contains($('toast'))) document.body.append($('toast')); }, true);
 const wake = () => { if (!document.hidden && !stopped && stay && (!ws || ws.readyState > 1)) connect(); };
 document.addEventListener('visibilitychange', wake);
+// عند مغادرة صفحة المتابعة صراحةً، أبلغ السيرفر حتى لا يبقى الاسم عالقًا بالقائمة.
+// نحتفظ برمز المتابع محليًا لكي يعود بنفس الهوية إذا فتح الرابط مرة أخرى.
+addEventListener('pagehide', () => {
+  if (!watching) return;
+  stopped = true;
+  clearTimeout(connect.timer);
+  pending = null;
+  outbox = [];
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify({ t: 'leave', silent: true })); } catch {}
+    try { ws.close(1000, 'Watcher left page'); } catch {}
+  } else if (ws) {
+    try { ws.close(); } catch {}
+  }
+  if (next) { try { next.close(); } catch {} next = null; }
+});
+addEventListener('pageshow', () => {
+  if (watching && inRoom) {
+    stopped = false;
+    if (!ws || ws.readyState > WebSocket.OPEN) connect();
+  }
+});
 addEventListener('pointerdown', () => { if (idle) wake(); });
 
 function forget(keepCode = '') {
