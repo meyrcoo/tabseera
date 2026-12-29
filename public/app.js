@@ -201,9 +201,19 @@ async function drain() {
       await sleep(1800);
       if (current !== next) continue;
     }
-    // اللاعبين يدرون إن فيه أحد يشوف ورقهم
+    // نبّه اللاعبين عن كل متابع مرة واحدة لكل غرفة، حتى لو فصل ورجع.
     const came = next.you >= 0 && shown ? next.watchers.filter((n) => !shown.watchers.includes(n)) : [];
-    if (came.length) toast(`${came.join(' و')} ${came.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
+    if (came.length) {
+      const noticeKey = `tabseera:watch-notice:${code}`;
+      let notified = [];
+      try {
+        const saved = JSON.parse(store.get(noticeKey) || '[]');
+        if (Array.isArray(saved)) notified = saved;
+      } catch { /* تخزين قديم أو غير صالح */ }
+      const fresh = [...new Set(came)].filter((name) => !notified.includes(name));
+      if (fresh.length) toast(`${fresh.join(' و')} ${fresh.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
+      store.set(noticeKey, JSON.stringify([...new Set([...notified, ...came])]));
+    }
     const wasMine = shown && shown.phase === 'playing' && shown.turn === shown.you;
     sent = false;
     shown = next;
