@@ -190,12 +190,17 @@ async function drain() {
   while (queue.length) {
     const next = queue.shift(), ev = next.ev;
     current = next;
-    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && queue.length < 3 && !document.hidden;
+    const moves = ev && ev.type === 'play' && shown && shown.phase === 'playing' && !document.hidden;
     if (moves) {
       try { await animate(next); } catch (e) { console.error(e); }
       for (const el of document.querySelectorAll('.fly')) el.remove();
     }
     if (current !== next) continue; // طلع من الغرفة وقت الحركة
+    // لا تعرض ملخص الجولة مباشرة بعد آخر نقلة؛ اترك وقتًا لظهور نهاية اللعب بهدوء.
+    if (shown && shown.phase === 'playing' && (next.phase === 'roundEnd' || next.phase === 'gameEnd')) {
+      await sleep(1800);
+      if (current !== next) continue;
+    }
     // اللاعبين يدرون إن فيه أحد يشوف ورقهم
     const came = next.you >= 0 && shown ? next.watchers.filter((n) => !shown.watchers.includes(n)) : [];
     if (came.length) toast(`${came.join(' و')} ${came.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
@@ -223,7 +228,7 @@ const glide = (el, frames, ms, easing) => {
 };
 
 async function animate(v) {
-  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 430;
+  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 650;
   // ممكن بيده ورقتين نفس الشي، فنحرك اللي ضغط عليها
   const mine = near && ($('hand').querySelector(`.played[data-card="${ev.card}"]`) || $('hand').querySelector(`[data-card="${ev.card}"]`));
   const from = (mine || spot(ev.seat, v)).getBoundingClientRect();
@@ -247,7 +252,7 @@ async function animate(v) {
     shout(ev.basra
       ? `<div class="basra">تبسيرة<strong class="phrase${ev.phraseSpecial && !ev.firstBasra ? ' special' : ''}">${esc(ev.phrase || '')}</strong></div>`
       : `<div>${me ? 'أخذت' : name + ' أخذ'} ${papers(ev.count)}${under}</div>`);
-    await sleep(ev.basra ? 1800 : under ? 5000 : 1200);
+    await sleep(ev.basra ? 2600 : under ? 5000 : 1800);
     const out = [{ opacity: 1 }, { transform: `${offset(spot(ev.seat, v).getBoundingClientRect())} scale(.25)`, opacity: 0.3 }];
     sfx('take');
     await Promise.all([fly, ...$('pile').children].map((el) => glide(el, out, ms, 'ease-in')));
