@@ -12,22 +12,31 @@ const store = {
 let ws, current = null, shown = null, queue = [], busy = false, sent = false, retry = 0, stopped = false;
 let code = (new URLSearchParams(location.search).get('r') || '').toUpperCase().slice(0, 4);
 let askWatch = !!code && new URLSearchParams(location.search).has('w'); // رابط متابعة
-let watching = !!code && store.get('tabseera:watching', 'sessionStorage') === code;
+let watching = !!code && (store.get('tabseera:watching', 'sessionStorage') === code || store.get('tabseera:watching:' + code) === '1');
 let inRoom = false, stay = false, again = false;
 
 /* ---------- الاتصال ---------- */
 const tokenKey = () => 'tabseera:' + code;
-// كل تبويب لاعب مستقل، ولو انقفل التبويب يرجع من التخزين الدائم
-const myToken = () => store.get(tokenKey(), 'sessionStorage') || (watching ? null : store.get(tokenKey()));
+const watcherTokenKey = () => 'tabseera:watch:' + code;
+// هوية المتابع مستقلة عن هوية اللاعب وتبقى محفوظة بعد إغلاق Safari.
+const myToken = () => (watching || askWatch)
+  ? (store.get(watcherTokenKey(), 'sessionStorage') || store.get(watcherTokenKey()))
+  : (store.get(tokenKey(), 'sessionStorage') || store.get(tokenKey()));
 const saveToken = (t) => {
-  store.set(tokenKey(), t, 'sessionStorage');
-  if (!watching) store.set(tokenKey(), t); // المتابع ما يمسح مكان لاعب بنفس الجهاز
+  if (watching) {
+    store.set(watcherTokenKey(), t, 'sessionStorage');
+    store.set(watcherTokenKey(), t);
+  } else {
+    store.set(tokenKey(), t, 'sessionStorage');
+    store.set(tokenKey(), t); // المتابع لا يمسح مكان لاعب على الجهاز نفسه
+  }
   store.set('tabseera:watching', watching ? code : null, 'sessionStorage');
+  store.set('tabseera:watching:' + code, watching ? '1' : null);
 };
 
 // next: اتصال جديد يجهز وراء الكواليس ويمسك مكان القديم، لأن الاستضافة تقفل كل اتصال بعد كم دقيقة
 let next = null, pending = null, outbox = [], idle = false, acted = Date.now();
-const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...(watching && { watch: true }) });
+const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...((watching || askWatch) && { watch: true }) });
 const isOpen = () => !!ws && ws.readyState === 1;
 function connect(swap) {
   clearTimeout(connect.timer);
@@ -78,6 +87,18 @@ document.addEventListener('close', (e) => { if (e.target.contains($('toast'))) d
 const wake = () => { if (!document.hidden && !stopped && stay && (!ws || ws.readyState > 1)) connect(); };
 document.addEventListener('visibilitychange', wake);
 addEventListener('pointerdown', () => { if (idle) wake(); });
+addEventListener('pagehide', () => {
+  if (!watching || !ws || ws.readyState !== 1) return;
+  try { ws.send(JSON.stringify({ t: 'leave', silent: true })); } catch {}
+  idle = true;
+  try { ws.close(1000, 'Watcher left page'); } catch {}
+});
+addEventListener('pageshow', () => {
+  if (!document.hidden && !stopped && stay) {
+    idle = false;
+    if (!ws || ws.readyState > 1) connect();
+  }
+});
 
 function forget(keepCode = '') {
   store.set(tokenKey(), null, 'sessionStorage');
@@ -486,7 +507,11 @@ function enter(roomCode, watch) {
   const name = $('name').value.trim();
   if (!name) { $('name').focus(); toast('اكتب اسمك أول'); return; }
   store.set('tabseera:name', name);
-  send(roomCode ? { t: 'join', code: roomCode, name, watch } : { t: 'create', name });
+  const savedToken = roomCode
+    ? (watch ? (store.get('tabseera:watch:' + roomCode, 'sessionStorage') || store.get('tabseera:watch:' + roomCode))
+             : (store.get('tabseera:' + roomCode, 'sessionStorage') || store.get('tabseera:' + roomCode)))
+    : null;
+  send(roomCode ? { t: 'join', code: roomCode, name, watch, token: savedToken } : { t: 'create', name });
 }
 $('entry').addEventListener('submit', (e) => { e.preventDefault(); enter(code, askWatch); });
 $('goOther').addEventListener('click', () => enter(code, !askWatch));
