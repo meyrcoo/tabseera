@@ -78,7 +78,7 @@ function connect(swap) {
     if (stopped || idle || !(stay || pending)) return;
     sent = false;
     if (inRoom) toast('انقطع الاتصال، نحاول نرجعك…', true);
-    connect.timer = setTimeout(connect, Math.min(500 * 2 ** retry++, 5000));
+    connect.timer = setTimeout(connect, Math.min(500 * 2 ** retry++, 500));
   };
 }
 function send(m) {
