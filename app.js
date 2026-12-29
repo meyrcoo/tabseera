@@ -11,23 +11,30 @@ const store = {
 
 let ws, current = null, shown = null, queue = [], busy = false, sent = false, retry = 0, stopped = false;
 let code = (new URLSearchParams(location.search).get('r') || '').toUpperCase().slice(0, 4);
-let askWatch = !!code && new URLSearchParams(location.search).has('w'); // رابط متابعة
-let watching = !!code && store.get('tabseera:watching', 'sessionStorage') === code;
+let watching = !!code && store.get('tabseera:watching') === code;
+let askWatch = !!code && (new URLSearchParams(location.search).has('w') || watching); // رابط متابعة أو جلسة متابع محفوظة
 let inRoom = false, stay = false, again = false;
 
 /* ---------- الاتصال ---------- */
 const tokenKey = () => 'tabseera:' + code;
-// كل تبويب لاعب مستقل، ولو انقفل التبويب يرجع من التخزين الدائم
-const myToken = () => store.get(tokenKey(), 'sessionStorage') || (watching ? null : store.get(tokenKey()));
+const watchTokenKey = () => 'tabseera:watch:' + code;
+// هوية المتابع مستقلة عن هوية اللاعب وتبقى بعد إغلاق Safari.
+const myToken = () => watching ? (store.get(watchTokenKey()) || store.get(watchTokenKey(), 'sessionStorage')) : (store.get(tokenKey(), 'sessionStorage') || store.get(tokenKey()));
 const saveToken = (t) => {
-  store.set(tokenKey(), t, 'sessionStorage');
-  if (!watching) store.set(tokenKey(), t); // المتابع ما يمسح مكان لاعب بنفس الجهاز
-  store.set('tabseera:watching', watching ? code : null, 'sessionStorage');
+  if (watching) {
+    store.set(watchTokenKey(), t);
+    store.set(watchTokenKey(), t, 'sessionStorage');
+    store.set('tabseera:watching', code);
+  } else {
+    store.set(tokenKey(), t, 'sessionStorage');
+    store.set(tokenKey(), t); // لا يمسح مكان لاعب بنفس الجهاز
+    store.set('tabseera:watching', null);
+  }
 };
 
 // next: اتصال جديد يجهز وراء الكواليس ويمسك مكان القديم، لأن الاستضافة تقفل كل اتصال بعد كم دقيقة
 let next = null, pending = null, outbox = [], idle = false, acted = Date.now();
-const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...(watching && { watch: true }) });
+const joinMe = () => ({ t: 'join', code, token: myToken(), name: store.get('tabseera:name') || 'لاعب', resume: !watching && store.get(tokenKey(), 'sessionStorage') ? 'hard' : 'soft', ...((watching || askWatch) && { watch: true }) });
 const isOpen = () => !!ws && ws.readyState === 1;
 function connect(swap) {
   clearTimeout(connect.timer);
@@ -89,7 +96,8 @@ addEventListener('pointerdown', () => { if (idle) wake(); });
 function forget(keepCode = '') {
   store.set(tokenKey(), null, 'sessionStorage');
   if (!keepCode && !watching) store.set(tokenKey(), null);
-  store.set('tabseera:watching', null, 'sessionStorage');
+  if (!keepCode && watching) { store.set(watchTokenKey(), null); store.set(watchTokenKey(), null, 'sessionStorage'); }
+  store.set('tabseera:watching', null);
   watching = false;
   if (!keepCode) askWatch = false; // رابط متابعة يبقى متابعة
   inRoom = stay = sent = idle = false;
@@ -502,8 +510,9 @@ function enter(roomCode, watch) {
   if (roomCode) {
     const roomCodeClean = String(roomCode).toUpperCase();
     // استرجع رمز هذا اللاعب لهذه الغرفة تحديدًا، حتى بعد تحديث الصفحة أو فتح الرابط مجددًا.
-    const savedToken = watch ? null : (store.get(`tabseera:${roomCodeClean}`, 'sessionStorage') || store.get(`tabseera:${roomCodeClean}`));
-    send({ t: 'join', code: roomCodeClean, name, watch: !!watch, ...(savedToken ? { token: savedToken, resume: 'hard' } : {}) });
+    const savedToken = watch ? (store.get(`tabseera:watch:${roomCodeClean}`) || store.get(`tabseera:watch:${roomCodeClean}`, 'sessionStorage')) : (store.get(`tabseera:${roomCodeClean}`, 'sessionStorage') || store.get(`tabseera:${roomCodeClean}`));
+    if (watch) { watching = true; askWatch = true; }
+    send({ t: 'join', code: roomCodeClean, name, watch: !!watch, ...(savedToken ? { token: savedToken, ...(!watch && { resume: 'hard' }) } : {}) });
   } else {
     send({ t: 'create', name });
   }
