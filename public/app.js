@@ -481,7 +481,10 @@ function renderTable(v, dealt) {
     const backs = k && watch && v.hands ? `<div class="open" role="img" aria-label="بيده: ${v.hands[i].map(cardName).join('، ') || 'ولا ورقة'}">${v.hands[i].map((c) => `<div class="card" aria-hidden="true">${cardSVG(c)}</div>`).join('')}</div>` : k ? `<div class="backs">${`<div class="card">${BACK_SVG}</div>`.repeat(s.cards)}</div>` : '';
     const seatHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
     // لا تستبدل عناصر المقعد إذا لم يتغير محتواها؛ الاستبدال المتكرر يسبب وميضًا وإعادة تموضع للورق في Safari.
-    if (el.innerHTML !== seatHTML) el.innerHTML = seatHTML;
+    if (el.dataset.renderSignature !== seatHTML) {
+      el.innerHTML = seatHTML;
+      el.dataset.renderSignature = seatHTML;
+    }
   }
   const absent = v.seats.find((s) => s && !s.online && !s.bot);
   $('coverBtn').hidden = !watch || v.phase === 'gameEnd' || !absent;
@@ -497,7 +500,8 @@ function renderTable(v, dealt) {
     ...f.up.map((c, n) => ({ key: `up-${c}`, html: cardSVG(c), style: tilt(first + n), up: c })),
   ];
   const existing = new Map([...pile.children].map((el) => [el.dataset.key, el]));
-  for (const item of pileItems) {
+  for (let index = 0; index < pileItems.length; index++) {
+    const item = pileItems[index];
     let el = existing.get(item.key);
     if (!el) {
       el = document.createElement('div');
@@ -505,9 +509,12 @@ function renderTable(v, dealt) {
       el.dataset.key = item.key;
       el.innerHTML = item.html;
     }
-    el.style.cssText = item.style;
+    if (el.style.cssText !== item.style) el.style.cssText = item.style;
     if (item.up) el.dataset.up = item.up; else delete el.dataset.up;
-    pile.append(el);
+    // لا تنقل العنصر إذا كان في موضعه الصحيح؛ append() كان يعيد تحريك كل ورقة
+    // في كل تحديث حتى لو لم تتغير، وهذا يسبب الوميض والقفز في Safari.
+    const atIndex = pile.children[index] || null;
+    if (el.parentNode !== pile || el !== atIndex) pile.insertBefore(el, atIndex);
     existing.delete(item.key);
   }
   for (const el of existing.values()) el.remove();
@@ -522,17 +529,31 @@ function renderWatch(v) {
   $('watchCode').textContent = v.code;
 }
 function renderHand(v, dealt) {
+  const hand = $('hand');
   const can = v.phase === 'playing' && v.turn === v.you && !sent;
-  $('hand').classList.toggle('dealt', !!dealt);
-  $('hand').classList.toggle('watch', v.you < 0);
-  if (v.you < 0) { // ورق اللي تحت
-    const cards = v.hands ? v.hands[0] : [];
-    const handHTML = cards.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${cards.length}" disabled aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
-    if ($('hand').innerHTML !== handHTML) $('hand').innerHTML = handHTML;
-    return;
+  hand.classList.toggle('dealt', !!dealt);
+  hand.classList.toggle('watch', v.you < 0);
+  const cards = v.you < 0 ? (v.hands ? v.hands[0] : []) : v.hand;
+  const existing = new Map([...hand.children].map((el) => [el.dataset.card, el]));
+  for (let index = 0; index < cards.length; index++) {
+    const card = cards[index];
+    let el = existing.get(card);
+    if (!el) {
+      el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'card';
+      el.dataset.card = card;
+      el.innerHTML = cardSVG(card);
+    }
+    el.style.setProperty('--i', index);
+    el.style.setProperty('--n', cards.length);
+    el.disabled = v.you < 0 || !can;
+    el.setAttribute('aria-label', cardName(card));
+    const atIndex = hand.children[index] || null;
+    if (el.parentNode !== hand || el !== atIndex) hand.insertBefore(el, atIndex);
+    existing.delete(card);
   }
-  const handHTML = v.hand.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${v.hand.length}" ${can ? '' : 'disabled'} aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
-  if ($('hand').innerHTML !== handHTML) $('hand').innerHTML = handHTML;
+  for (const el of existing.values()) el.remove();
 }
 const SCORE_COLS = [['jacks', 'أولاد'], ['aces', 'أكك'], ['ten', '<bdi dir="ltr">10♦</bdi>'], ['two', '<bdi dir="ltr">2♣</bdi>'], ['last', 'آخر شيلة'], ['basra', 'تبسيرة']];
 // عداد قفل الغرفة بعد ما يخلص القيم
