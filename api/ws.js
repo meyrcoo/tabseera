@@ -177,7 +177,13 @@ function join(ws, m, room) {
     basra: oldSeat?.basra || [], bot: false,
   };
   const client = { seat, watch, token: t, name };
+  // اربط الاتصال الجديد بالمقعد أولاً، ثم أغلق أي اتصال قديم يحمل الرمز نفسه.
+  // عند إغلاق القديم سيرى معالج close أن الاتصال الجديد ما زال يملك المقعد، فلا يحرره.
+  const replaced = [...room.clients.entries()].filter(([peer, pc]) => peer !== ws && !watch && !pc.watch && pc.token === t);
   room.clients.set(ws, client);
+  for (const [peer] of replaced) {
+    try { peer.close(4001, 'Session resumed on another connection'); } catch {}
+  }
   if (watch) room.watchers.push({ token: t, name });
   seatMessage(ws, room, client);
   send(ws, { t: 'chatlog', list: room.chat.map((x) => ({ ...x, mine: x.token === t })) });
