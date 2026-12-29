@@ -408,9 +408,13 @@ wss.on('connection', (ws) => {
         const room = roomOf(ws);
         if (!room) return send(ws, { t: 'error', msg: 'ادخل غرفة أول.' });
         await withRoomLock(room.code, (fresh) => handle(ws, m, fresh));
-      } catch {
-        send(ws, { t: 'error', msg: 'صار خطأ بالاتصال، جربي مرة ثانية.' });
-      }
+      } catch (error) {
+  console.error('WebSocket Error:', error);
+  send(ws, {
+    t: 'error',
+    msg: 'صار خطأ بالاتصال، جربي مرة ثانية.'
+  });
+}
     })();
   });
   ws.on('close', () => {
