@@ -10,6 +10,10 @@ const redis = new Redis({
 });
 const rooms = globalThis.__tabseeraRooms ??= new Map();
 const roomKey = (code) => `tabseera:room:${code}`;
+// مهلة اتصال المتابع محفوظة في Redis، مستقلة عن وصول حدث close.
+const WATCHER_TTL_SECONDS = 50;
+const WATCHER_BEAT_MS = 10000;
+const watcherAliveKey = (connId) => `tabseera:watcher:on:${connId}`;
 const server = http.createServer((_req, res) => { res.writeHead(426).end('WebSocket endpoint'); });
 const wss = new WebSocketServer({ server });
 const suits = ['s', 'h', 'd', 'c'];
@@ -177,7 +181,7 @@ function join(ws, m, room) {
     total: oldSeat?.total || 0, hand: oldSeat?.hand || [],
     basra: oldSeat?.basra || [], bot: false,
   };
-  const client = { seat, watch, token: t, name };
+  const client = { seat, watch, token: t, name, connId: ws.watcherConnId };
   // اربط الهوية نفسها بالاتصال الجديد قبل إغلاق الاتصال السابق، سواء كان لاعبًا أو متابعًا.
   const replaced = [...room.clients.entries()].filter(([peer, pc]) => peer !== ws && pc.watch === watch && pc.token === t);
   room.clients.set(ws, client);
@@ -186,8 +190,8 @@ function join(ws, m, room) {
   }
   if (watch) {
     const wi = room.watchers.findIndex((w) => w.token === t);
-    if (wi >= 0) room.watchers[wi] = { ...room.watchers[wi], name, token: t };
-    else room.watchers.push({ token: t, name });
+    if (wi >= 0) room.watchers[wi] = { ...room.watchers[wi], name, token: t, connId: ws.watcherConnId };
+    else room.watchers.push({ token: t, name, connId: ws.watcherConnId });
   }
   seatMessage(ws, room, client);
   send(ws, { t: 'chatlog', list: room.chat.map((x) => ({ ...x, mine: x.token === t })) });
@@ -382,6 +386,7 @@ function handle(ws, m, room) {
   }
 }
 wss.on('connection', (ws) => {
+  ws.watcherConnId = token();
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (raw) => {
@@ -418,11 +423,14 @@ wss.on('connection', (ws) => {
     const room = roomOf(ws), c = room && room.clients.get(ws);
     if (!room || !c) return;
     room.clients.delete(ws);
-    if (c.watch) {
-      const stillConnected = [...room.clients.values()].some((x) => x.watch && x.token === c.token);
-      if (!stillConnected) room.watchers = room.watchers.filter((w) => w.token !== c.token);
-    }
     void withRoomLock(room.code, (fresh) => {
+      if (c.watch) {
+        // احذف سجل هذا الاتصال فقط، ولا تحذف جلسة أحدث للرمز نفسه.
+        const newerConnection = [...fresh.clients.values()].some((x) => x.watch && x.token === c.token && x.connId !== c.connId);
+        if (!newerConnection) {
+          fresh.watchers = (fresh.watchers || []).filter((w) => w.token !== c.token || (w.connId && w.connId !== c.connId));
+        }
+      }
       if (!c.watch && fresh.seats[c.seat]) {
         const resumed = [...fresh.clients.values()].some((x) => !x.watch && x.token === c.token);
         if (!resumed) {
@@ -434,6 +442,36 @@ wss.on('connection', (ws) => {
     setTimeout(() => { if (!room.clients.size) rooms.delete(room.code); }, 5 * 60 * 1000);
   });
 });
+
+// كل متابع حي يجدّد مفتاحه في Redis، والمنقطع يُحذف داخل قفل الغرفة.
+async function beatWatchers() {
+  for (const room of rooms.values()) {
+    try {
+      const localWatchers = [...room.clients.entries()]
+        .filter(([peer, c]) => peer.readyState === 1 && peer.isAlive !== false && c.watch && c.connId)
+        .map(([, c]) => c);
+      await Promise.all(localWatchers.map((c) =>
+        redis.set(watcherAliveKey(c.connId), '1', { ex: WATCHER_TTL_SECONDS })
+      ));
+      await withRoomLock(room.code, async (fresh) => {
+        const list = fresh.watchers || [];
+        if (!list.length) return;
+        const alive = await Promise.all(list.map((w) =>
+          w.connId ? redis.exists(watcherAliveKey(w.connId)) : 0
+        ));
+        const kept = list.filter((w, i) => Number(alive[i]) > 0);
+        if (kept.length !== list.length) {
+          fresh.watchers = kept;
+          sendState(fresh);
+        }
+      });
+    } catch (error) {
+      console.error('Watcher heartbeat:', error?.message || error);
+    }
+  }
+}
+const watcherHeartbeat = setInterval(() => { void beatWatchers(); }, WATCHER_BEAT_MS);
+watcherHeartbeat.unref?.();
 
 // اكتشاف اتصالات Safari المجمّدة أو التي لم ترسل close بشكل سليم.
 const heartbeat = setInterval(() => {
