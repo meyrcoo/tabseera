@@ -499,7 +499,14 @@ function enter(roomCode, watch) {
   const name = $('name').value.trim();
   if (!name) { $('name').focus(); toast('اكتب اسمك أول'); return; }
   store.set('tabseera:name', name);
-  send(roomCode ? { t: 'join', code: roomCode, name, watch } : { t: 'create', name });
+  if (roomCode) {
+    const roomCodeClean = String(roomCode).toUpperCase();
+    // استرجع رمز هذا اللاعب لهذه الغرفة تحديدًا، حتى بعد تحديث الصفحة أو فتح الرابط مجددًا.
+    const savedToken = watch ? null : (store.get(`tabseera:${roomCodeClean}`, 'sessionStorage') || store.get(`tabseera:${roomCodeClean}`));
+    send({ t: 'join', code: roomCodeClean, name, watch: !!watch, ...(savedToken ? { token: savedToken, resume: 'hard' } : {}) });
+  } else {
+    send({ t: 'create', name });
+  }
 }
 $('entry').addEventListener('submit', (e) => { e.preventDefault(); enter(code, askWatch); });
 $('goOther').addEventListener('click', () => enter(code, !askWatch));
