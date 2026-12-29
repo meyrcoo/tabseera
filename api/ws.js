@@ -10,10 +10,6 @@ const redis = new Redis({
 });
 const rooms = globalThis.__tabseeraRooms ??= new Map();
 const roomKey = (code) => `tabseera:room:${code}`;
-// مهلة اتصال المتابع محفوظة في Redis، مستقلة عن وصول حدث close.
-const WATCHER_TTL_SECONDS = 50;
-const WATCHER_BEAT_MS = 10000;
-const watcherAliveKey = (connId) => `tabseera:watcher:on:${connId}`;
 const server = http.createServer((_req, res) => { res.writeHead(426).end('WebSocket endpoint'); });
 const wss = new WebSocketServer({ server });
 const suits = ['s', 'h', 'd', 'c'];
@@ -181,7 +177,7 @@ function join(ws, m, room) {
     total: oldSeat?.total || 0, hand: oldSeat?.hand || [],
     basra: oldSeat?.basra || [], bot: false,
   };
-  const client = { seat, watch, token: t, name, connId: ws.watcherConnId };
+  const client = { seat, watch, token: t, name };
   // اربط الهوية نفسها بالاتصال الجديد قبل إغلاق الاتصال السابق، سواء كان لاعبًا أو متابعًا.
   const replaced = [...room.clients.entries()].filter(([peer, pc]) => peer !== ws && pc.watch === watch && pc.token === t);
   room.clients.set(ws, client);
@@ -190,8 +186,8 @@ function join(ws, m, room) {
   }
   if (watch) {
     const wi = room.watchers.findIndex((w) => w.token === t);
-    if (wi >= 0) room.watchers[wi] = { ...room.watchers[wi], name, token: t, connId: ws.watcherConnId };
-    else room.watchers.push({ token: t, name, connId: ws.watcherConnId });
+    if (wi >= 0) room.watchers[wi] = { ...room.watchers[wi], name, token: t };
+    else room.watchers.push({ token: t, name });
   }
   seatMessage(ws, room, client);
   send(ws, { t: 'chatlog', list: room.chat.map((x) => ({ ...x, mine: x.token === t })) });
@@ -226,7 +222,7 @@ function beginRound(room, evType = 'start') {
 function deal(room) {
   for (let n = 0; n < 4; n++) for (const seat of room.seats) if (room.deck.length) seat.hand.push(room.deck.pop());
 }
-function finishRound(room, leftovers = null, finalPlay = null, revealedSeat = -1) {
+function finishRound(room, leftovers = null) {
   ensureRoundScores(room);
   if (room.floor.length) {
     const seat = room.lastTaker;
@@ -247,9 +243,7 @@ function finishRound(room, leftovers = null, finalPlay = null, revealedSeat = -1
   const high = Math.max(...totals); room.winners = totals.map((n, i) => n === high && n >= room.target ? i : -1).filter((i) => i >= 0);
   room.phase = room.winners.length ? 'gameEnd' : 'roundEnd';
   room.closeAt = room.phase === 'gameEnd' ? Date.now() + 10 * 60 * 1000 : null;
-  // Keep the final card-play event attached to the round-end state so every client
-  // can animate the last card before showing the score summary.
-  sendState(room, finalPlay ? { ...finalPlay, final: true, leftovers, lastTaker: room.lastTaker } : { type: 'end', leftovers });
+  sendState(room, { type: 'end', leftovers });
 }
 function play(room, seat, id) {
   if (room.phase !== 'playing' || room.turn !== seat) return;
@@ -284,7 +278,7 @@ function play(room, seat, id) {
   checkCardCounts(room);room.turn = (room.turn + 1) % room.seats.length;
   if (room.seats.every((s) => !s.hand.length)) {
     if (room.deck.length) { room.deals++; deal(room); ev.dealt = true; }
-    else { finishRound(room, null, ev, seat); return; }
+    else { finishRound(room); return; }
   }
   sendState(room, ev, seat);
   runBots(room);
@@ -388,13 +382,19 @@ function handle(ws, m, room) {
   }
 }
 wss.on('connection', (ws) => {
-  ws.watcherConnId = token();
   ws.isAlive = true;
+  // جدولة رسائل الاتصال بالتتابع لكل مقبس؛ يمنع join/play/leave من التداخل.
+  ws.work = Promise.resolve();
+  // تجديد استباقي قبل حد عمر اتصال Vercel، والواجهة تفتح اتصالًا بديلًا بسلاسة.
+  ws.renewTimer = setTimeout(() => send(ws, { t: 'renew' }), 230000);
+  ws.renewTimer.unref?.();
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (raw) => {
-    void (async () => {
-      let m;
-      try { m = JSON.parse(String(raw)); } catch { return send(ws, { t: 'error', msg: 'الرسالة ما انقرت.' }); }
+    let m;
+    try { m = JSON.parse(String(raw)); }
+    catch { send(ws, { t: 'error', msg: 'الرسالة ما انقرت.' }); return; }
+    ws.work = ws.work.then(async () => {
+      if (ws.readyState !== 1) return;
       try {
         if (m.t === 'create') {
           const { room } = makeRoom(m.name, ws);
@@ -412,68 +412,37 @@ wss.on('connection', (ws) => {
         const room = roomOf(ws);
         if (!room) return send(ws, { t: 'error', msg: 'ادخل غرفة أول.' });
         await withRoomLock(room.code, (fresh) => handle(ws, m, fresh));
-      }  catch (error) {
-  console.error('WebSocket Error:', error);
-  send(ws, {
-    t: 'error',
-    msg: String(error?.message || error)
-});
-}
-    })();
+      } catch (error) {
+        console.error('WebSocket Error:', error);
+        send(ws, { t: 'error', msg: String(error?.message || error) });
+      }
+    }).catch((error) => {
+      console.error('WebSocket queue error:', error);
+    });
   });
   ws.on('close', () => {
-    const room = roomOf(ws), c = room && room.clients.get(ws);
-    if (!room || !c) return;
-    room.clients.delete(ws);
-    void withRoomLock(room.code, (fresh) => {
+    clearTimeout(ws.renewTimer);
+    ws.work = ws.work.then(async () => {
+      const room = roomOf(ws), c = room && room.clients.get(ws);
+      if (!room || !c) return;
+      room.clients.delete(ws);
       if (c.watch) {
-        // احذف سجل هذا الاتصال فقط، ولا تحذف جلسة أحدث للرمز نفسه.
-        const newerConnection = [...fresh.clients.values()].some((x) => x.watch && x.token === c.token && x.connId !== c.connId);
-        if (!newerConnection) {
-          fresh.watchers = (fresh.watchers || []).filter((w) => w.token !== c.token || (w.connId && w.connId !== c.connId));
-        }
+        const stillConnected = [...room.clients.values()].some((x) => x.watch && x.token === c.token);
+        if (!stillConnected) room.watchers = room.watchers.filter((w) => w.token !== c.token);
       }
-      if (!c.watch && fresh.seats[c.seat]) {
-        const resumed = [...fresh.clients.values()].some((x) => !x.watch && x.token === c.token);
-        if (!resumed) {
-          fresh.seats[c.seat].online = false;
+      await withRoomLock(room.code, (fresh) => {
+        if (!c.watch && fresh.seats[c.seat]) {
+          const resumed = [...fresh.clients.values()].some((x) => !x.watch && x.token === c.token);
+          if (!resumed) fresh.seats[c.seat].online = false;
         }
-      }
-      sendState(fresh);
-    }).catch(() => {});
-    setTimeout(() => { if (!room.clients.size) rooms.delete(room.code); }, 5 * 60 * 1000);
+        sendState(fresh);
+      });
+      setTimeout(() => { if (!room.clients.size) rooms.delete(room.code); }, 5 * 60 * 1000);
+    }).catch((error) => {
+      console.error('WebSocket close cleanup error:', error);
+    });
   });
 });
-
-// كل متابع حي يجدّد مفتاحه في Redis، والمنقطع يُحذف داخل قفل الغرفة.
-async function beatWatchers() {
-  for (const room of rooms.values()) {
-    try {
-      const localWatchers = [...room.clients.entries()]
-        .filter(([peer, c]) => peer.readyState === 1 && peer.isAlive !== false && c.watch && c.connId)
-        .map(([, c]) => c);
-      await Promise.all(localWatchers.map((c) =>
-        redis.set(watcherAliveKey(c.connId), '1', { ex: WATCHER_TTL_SECONDS })
-      ));
-      await withRoomLock(room.code, async (fresh) => {
-        const list = fresh.watchers || [];
-        if (!list.length) return;
-        const alive = await Promise.all(list.map((w) =>
-          w.connId ? redis.exists(watcherAliveKey(w.connId)) : 0
-        ));
-        const kept = list.filter((w, i) => Number(alive[i]) > 0);
-        if (kept.length !== list.length) {
-          fresh.watchers = kept;
-          sendState(fresh);
-        }
-      });
-    } catch (error) {
-      console.error('Watcher heartbeat:', error?.message || error);
-    }
-  }
-}
-const watcherHeartbeat = setInterval(() => { void beatWatchers(); }, WATCHER_BEAT_MS);
-watcherHeartbeat.unref?.();
 
 // اكتشاف اتصالات Safari المجمّدة أو التي لم ترسل close بشكل سليم.
 const heartbeat = setInterval(() => {
