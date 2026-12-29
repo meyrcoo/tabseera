@@ -15,19 +15,14 @@ let askWatch = !!code && new URLSearchParams(location.search).has('w'); // را�
 let watching = !!code && (store.get('tabseera:watching', 'sessionStorage') === code || store.get('tabseera:watching:' + code) === '1');
 let inRoom = false, stay = false, again = false;
 // عند استعادة جلسة بعد تحديث الصفحة: أخفِ الواجهة حتى تصل لقطة الغرفة، ولا تعِد تشغيل حركات قديمة.
-let booting = false, hydrated = false, bootScreen = null;
+let booting = document.documentElement.hasAttribute('data-resuming'), hydrated = false;
 function beginBoot() {
   booting = true;
-  bootScreen = document.createElement('div');
-  bootScreen.id = 'roomBoot';
-  bootScreen.textContent = 'نرجّعك للغرفة…';
-  bootScreen.style.cssText = 'position:fixed;inset:0;z-index:99999;display:grid;place-items:center;background:var(--felt,#123f32);color:#fff;font:600 17px system-ui,sans-serif;';
-  document.body.append(bootScreen);
+  document.documentElement.setAttribute('data-resuming', '');
 }
 function endBoot() {
   booting = false;
-  if (bootScreen) bootScreen.remove();
-  bootScreen = null;
+  document.documentElement.removeAttribute('data-resuming');
 }
 
 /* ---------- الاتصال ---------- */
@@ -484,7 +479,9 @@ function renderTable(v, dealt) {
       v.round > 1 && (!v.teams ? `نقاط: ${s.total}` : watch ? `نقاط فريقه: ${teamTotal(v, i)}` : k === 0 ? `نقاط فريقك: ${teamTotal(v, i)}` : k !== 2 && `فريقهم: ${teamTotal(v, i)}`),
     ].filter(Boolean);
     const backs = k && watch && v.hands ? `<div class="open" role="img" aria-label="بيده: ${v.hands[i].map(cardName).join('، ') || 'ولا ورقة'}">${v.hands[i].map((c) => `<div class="card" aria-hidden="true">${cardSVG(c)}</div>`).join('')}</div>` : k ? `<div class="backs">${`<div class="card">${BACK_SVG}</div>`.repeat(s.cards)}</div>` : '';
-    el.innerHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
+    const seatHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
+    // لا تستبدل عناصر المقعد إذا لم يتغير محتواها؛ الاستبدال المتكرر يسبب وميضًا وإعادة تموضع للورق في Safari.
+    if (el.innerHTML !== seatHTML) el.innerHTML = seatHTML;
   }
   const absent = v.seats.find((s) => s && !s.online && !s.bot);
   $('coverBtn').hidden = !watch || v.phase === 'gameEnd' || !absent;
@@ -492,8 +489,28 @@ function renderTable(v, dealt) {
   const f = v.floor, first = f.count - f.up.length;
   const backs = Math.min(f.hidden, 4 - f.up.length);
   $('pile').className = f.count ? '' : 'bare';
-  $('pile').innerHTML = Array.from({ length: backs }, (_, n) => `<div class="card" style="${tilt(n)}">${BACK_SVG}</div>`).join('')
-    + f.up.map((c, n) => `<div class="card" data-up="${c}" style="${tilt(first + n)}">${cardSVG(c)}</div>`).join('');
+  // حدّث كومة الورق بعناصر ثابتة keyed بدل مسحها وإعادة بنائها مع كل نقلة.
+  // هذا يمنع Safari من وميض الكومة وإعادة حساب مواضع كل البطاقات في كل تحديث.
+  const pile = $('pile');
+  const pileItems = [
+    ...Array.from({ length: backs }, (_, n) => ({ key: `back-${n}`, html: BACK_SVG, style: tilt(n), up: null })),
+    ...f.up.map((c, n) => ({ key: `up-${c}`, html: cardSVG(c), style: tilt(first + n), up: c })),
+  ];
+  const existing = new Map([...pile.children].map((el) => [el.dataset.key, el]));
+  for (const item of pileItems) {
+    let el = existing.get(item.key);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'card';
+      el.dataset.key = item.key;
+      el.innerHTML = item.html;
+    }
+    el.style.cssText = item.style;
+    if (item.up) el.dataset.up = item.up; else delete el.dataset.up;
+    pile.append(el);
+    existing.delete(item.key);
+  }
+  for (const el of existing.values()) el.remove();
   $('pile').setAttribute('role', 'img');
   $('pile').setAttribute('aria-label', f.up.length ? 'آخر ورقة: ' + cardName(f.up[f.up.length - 1]) : 'الأرض فاضية');
   $('pileInfo').textContent = '';
@@ -510,10 +527,12 @@ function renderHand(v, dealt) {
   $('hand').classList.toggle('watch', v.you < 0);
   if (v.you < 0) { // ورق اللي تحت
     const cards = v.hands ? v.hands[0] : [];
-    $('hand').innerHTML = cards.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${cards.length}" disabled aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
+    const handHTML = cards.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${cards.length}" disabled aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
+    if ($('hand').innerHTML !== handHTML) $('hand').innerHTML = handHTML;
     return;
   }
-  $('hand').innerHTML = v.hand.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${v.hand.length}" ${can ? '' : 'disabled'} aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
+  const handHTML = v.hand.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${v.hand.length}" ${can ? '' : 'disabled'} aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
+  if ($('hand').innerHTML !== handHTML) $('hand').innerHTML = handHTML;
 }
 const SCORE_COLS = [['jacks', 'أولاد'], ['aces', 'أكك'], ['ten', '<bdi dir="ltr">10♦</bdi>'], ['two', '<bdi dir="ltr">2♣</bdi>'], ['last', 'آخر شيلة'], ['basra', 'تبسيرة']];
 // عداد قفل الغرفة بعد ما يخلص القيم
