@@ -5,6 +5,7 @@ const ALIVE_TTL = 50;         // ثواني، والنبضة كل 20
 const CHAT_KEEP = 60;
 const MAX_ROOMS = 500;
 const SPENT_DAYS = 30;        // عداد وقت السيرفر يحسب آخر 30 يوم
+const QUIET_AFTER = 15000;    // بعد كم ملي ثانية بدون أحداث نهدّي السؤال عن الجديد
 const today = () => Math.floor(Date.now() / 86400000);
 
 class MemoryStore {
@@ -242,7 +243,7 @@ class RedisStore {
     const key = room(code);
     let channel = this.subs.get(key);
     if (!channel) {
-      channel = { fns: new Set(), cursor: 0, timer: null, busy: false, lastError: '' };
+      channel = { fns: new Set(), cursor: 0, timer: null, busy: false, lastError: '', active: Date.now(), asked: 0 };
       this.subs.set(key, channel);
       channel.ready = this.db.get(eventSeq(code)).then((seq) => { channel.cursor = Number(seq) || 0; });
     }
@@ -254,8 +255,12 @@ class RedisStore {
 
     if (!channel.timer) {
       const poll = async () => {
+        const now = Date.now();
         if (channel.busy || !channel.fns.size) return;
+        // الغرفة هادية: نسأل كل ثانية بدل أربع مرات، عشان ما تخلص حصة القاعدة
+        if (now - channel.active > QUIET_AFTER && now - channel.asked < 950) return;
         channel.busy = true;
+        channel.asked = now;
         try {
           const rows = await this.db.eval(POLL, [events(code), eventSeq(code)], [channel.cursor]) || [];
           const seq = rows.length ? Number(rows[0]) : channel.cursor;
@@ -268,6 +273,7 @@ class RedisStore {
             } catch (e) { console.error('room event:', e.message); }
           }
           batch.sort((a, b) => Number(a.id) - Number(b.id));
+          if (batch.length) channel.active = Date.now();
           for (const item of batch) {
             channel.cursor = Math.max(channel.cursor, Number(item.id) || 0);
             for (const listener of [...channel.fns]) {

@@ -471,7 +471,7 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
       then(() => act(ws, m).catch((e) => {
         if (e instanceof Reply) { send(ws, { t: e.t }); return; }
         if (e instanceof OverLimit && !ws.l) setTimeout(() => ws.close(), 200).unref(); // ما نخلي اتصال مفتوح على الفاضي
-        send(ws, { t: 'error', msg: /[؀-ۿ]/.test(e.message) ? e.message : 'صار خلل، جرب مرة ثانية' });
+        send(ws, { t: 'error', msg: /[؀-ۿ]/.test(e.message) ? e.message : /plan limits|limit exceeded/i.test(e.message) ? 'خلصت حصة قاعدة البيانات، لازم صاحب اللعبة يجددها' : 'صار خلل، جرب مرة ثانية' });
         if (!/[؀-ۿ]/.test(e.message)) console.error(m.t, e);
       }));
     });

@@ -7,14 +7,13 @@ const { WebSocketServer } = require('ws');
 const { createHub } = require('../rooms.cjs');
 const { RedisStore } = require('../store.cjs');
 
-const redisUrl =
-  process.env.TABSEERA_REDIS_KV_REST_API_URL ||
-  process.env.UPSTASH_REDIS_REST_URL ||
-  process.env.KV_REST_API_URL;
-const redisToken =
-  process.env.TABSEERA_REDIS_KV_REST_API_TOKEN ||
-  process.env.UPSTASH_REDIS_REST_TOKEN ||
-  process.env.KV_REST_API_TOKEN;
+// أول قاعدة مربوطة كاملة (رابط ومفتاح) هي اللي تُستخدم. الجديدة TABSEERA2 قبل القديمة
+const [redisUrl, redisToken] = [
+  ['TABSEERA2_KV_REST_API_URL', 'TABSEERA2_KV_REST_API_TOKEN'],
+  ['TABSEERA_REDIS_KV_REST_API_URL', 'TABSEERA_REDIS_KV_REST_API_TOKEN'],
+  ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN'],
+  ['KV_REST_API_URL', 'KV_REST_API_TOKEN'],
+].map((pair) => pair.map((name) => process.env[name])).find(([url, token]) => url && token) || [];
 
 // فحص مؤقت: يجرب خطوات فتح الغرفة على رمز ما يطلع للاعبين أبداً، ويقول وين وقفت
 async function check() {
