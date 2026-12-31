@@ -14,3 +14,9 @@
 - `cards/`: صور الأوراق ورخصة مجموعة الرسوم.
 - `sfx/`: مؤثرات الصوت.
 - `api/ws.js`: نقطة بداية لخادم الغرف.
+
+## النشر على كلاودفلير
+
+- `wrangler.jsonc` و`cloudflare/worker.js`: نسخة كلاودفلير، وما تحتاج Redis ولا متغيرات.
+- أمر النشر: `npx wrangler deploy`، ومن الربط مع GitHub ينزل كل تعديل على `main` وحده.
+- `api/ws.js` و`vercel.json`: نسخة Vercel القديمة، وتحتاج Upstash Redis.

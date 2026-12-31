@@ -457,12 +457,13 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
 
   function attach(ws) {
     sockets.add(ws);
+    startPulse();
     if (!from) from = Date.now();
     Object.assign(ws, { conn: randomUUID(), l: null, pid: null, log: null, alive: true, budget: 40, born: Date.now(), active: 0, work: Promise.resolve() });
     const then = (fn) => { ws.work = ws.work.then(fn); };
     ws.on('pong', () => { ws.alive = true; });
     ws.on('error', () => {});
-    ws.on('close', () => { sockets.delete(ws); if (!sockets.size) count(); then(() => leave(ws, false)); });
+    ws.on('close', () => { sockets.delete(ws); if (!sockets.size) { stopPulse(); count(); } then(() => leave(ws, false)); });
     ws.on('message', (raw) => {
       if (--ws.budget < 0) { ws.close(); return; }
       let m;
@@ -470,7 +471,7 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
       if (!m || typeof m !== 'object') return;
       then(() => act(ws, m).catch((e) => {
         if (e instanceof Reply) { send(ws, { t: e.t }); return; }
-        if (e instanceof OverLimit && !ws.l) setTimeout(() => ws.close(), 200).unref(); // ما نخلي اتصال مفتوح على الفاضي
+        if (e instanceof OverLimit && !ws.l) setTimeout(() => ws.close(), 200); // ما نخلي اتصال مفتوح على الفاضي
         send(ws, { t: 'error', msg: /[؀-ۿ]/.test(e.message) ? e.message : /plan limits|limit exceeded/i.test(e.message) ? 'خلصت حصة قاعدة البيانات، لازم صاحب اللعبة يجددها' : 'صار خلل، جرب مرة ثانية' });
         if (!/[؀-ۿ]/.test(e.message)) console.error(m.t, e);
       }));
@@ -521,7 +522,7 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
     }
   }
   let n = 0;
-  const pulse = setInterval(() => {
+  const pulse = () => {
     const now = Date.now();
     for (const ws of sockets) {
       if (!ws.alive) { ws.terminate(); continue; }
@@ -535,10 +536,13 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
     n++;
     if (n % 2 === 0 && sockets.size) count();
     if (fast || n % 2 === 0) for (const l of local.values()) beat(l).catch((e) => console.error('beat:', e.message));
-  }, fast ? 200 : 10000);
-  pulse.unref();
+  };
+  // النبض يشتغل بس وفيه أحد متصل، عشان السيرفر يرتاح إذا فضي
+  let beating = null;
+  const startPulse = () => { beating ??= setInterval(pulse, fast ? 200 : 10000); };
+  const stopPulse = () => { clearInterval(beating); beating = null; };
 
-  return { attach, stop: () => clearInterval(pulse), storeForTest: store };
+  return { attach, stop: stopPulse, storeForTest: store };
 }
 
 module.exports = { createHub };

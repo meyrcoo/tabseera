@@ -51,6 +51,7 @@ function connect(swap) {
   };
   sock.onmessage = (e) => {
     const m = JSON.parse(e.data), swapped = sock === next;
+    if (m.t === 'ping') { sock.send('{"t":"pong"}'); return; } // نبضة سيرفر كلاودفلير
     if (sock === next) {
       if (m.t !== 'seat') { sock.close(); return; }
       const old = ws;

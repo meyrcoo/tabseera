@@ -15,32 +15,9 @@ const [redisUrl, redisToken] = [
   ['KV_REST_API_URL', 'KV_REST_API_TOKEN'],
 ].map((pair) => pair.map((name) => process.env[name])).find(([url, token]) => url && token) || [];
 
-// فحص مؤقت: يجرب خطوات فتح الغرفة على رمز ما يطلع للاعبين أبداً، ويقول وين وقفت
-async function check() {
-  const out = [], clean = (e) => String(e?.message || e).split(/,? command was/i)[0].slice(0, 300);
-  let store, off, v = 0;
-  const step = async (name, fn) => {
-    try { await fn(); out.push(`${name}: ok`); } catch (e) { out.push(`${name}: ${e?.name}: ${clean(e)}`); }
-  };
-  await step('connect', async () => { store = RedisStore.connect(redisUrl, redisToken); });
-  if (!store) return out.join('\n');
-  await step('spend', () => store.spend(0));
-  await step('subscribe', async () => { off = await store.subscribe('DIAG', () => {}); });
-  await step('chat', () => store.chat('DIAG'));
-  await step('beat', async () => { v = (await store.beat('DIAG', ['diag'], [])).v; });
-  await step('commit', async () => { if (!await store.commit('DIAG', v, '{}', { k: 'none' })) throw new Error('version mismatch'); });
-  await step('load', () => store.load('DIAG'));
-  await step('close', () => store.close('DIAG', v + 1, { k: 'none' }));
-  if (off) await off();
-  return out.join('\n');
-}
-const server = http.createServer(async (req, res) => {
-  if (/[?&]check\b/.test(req.url || '')) {
-    const text = await check().catch(() => 'check failed');
-    return res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end(text);
-  }
-  return res.writeHead(426, { 'Content-Type': 'text/plain' }).end('WebSocket only');
-});
+const server = http.createServer((req, res) =>
+  res.writeHead(426, { 'Content-Type': 'text/plain' }).end('WebSocket only')
+);
 const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
 if (redisUrl && redisToken) {
