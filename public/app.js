@@ -115,10 +115,11 @@ addEventListener('pageshow', () => {
 });
 addEventListener('pointerdown', () => { if (idle) wake(); });
 
-function forget(keepCode = '') {
+function forget(keepCode = '', forGood = !keepCode) {
+  clearTimeout(connect.timer);
   store.set(tokenKey(), null, 'sessionStorage');
-  if (!keepCode && !watching) store.set(tokenKey(), null);
-  if (!keepCode && watching) { store.set(watchTokenKey(), null); store.set(watchTokenKey(), null, 'sessionStorage'); }
+  if (forGood && !watching) store.set(tokenKey(), null);
+  if (forGood && watching) { store.set(watchTokenKey(), null); store.set(watchTokenKey(), null, 'sessionStorage'); }
   store.set('tabseera:watching', null);
   watching = false;
   if (!keepCode) askWatch = false; // رابط متابعة يبقى متابعة
@@ -138,7 +139,7 @@ function onMessage(m, swapped) {
     code = m.code;
     again = inRoom;
     inRoom = stay = true;
-    watching = !!m.watch;
+    watching = askWatch = !!m.watch; // اللي جلس يلعب ما يرجع متابع إذا تجدد الاتصال
     saveToken(m.token);
     history.replaceState(null, '', '?r=' + code);
   } else if (m.t === 'state') {
@@ -158,7 +159,7 @@ function onMessage(m, swapped) {
     toast(m.msg);
     if (shown && shown.phase === 'playing' && !busy) renderHand(shown);
   } else if (m.t === 'gone' || m.t === 'left') {
-    forget(m.t === 'left' ? code : '');
+    forget(m.t === 'left' ? code : '', true);
     if (m.why === 'ended') toast('انقفلت الغرفة لأن ما بدأ قيم جديد خلال 10 دقايق', true);
   }
   else if (m.t === 'fresh') forget(code);
@@ -181,7 +182,7 @@ let audio, sounds, soundOn = store.get('tabseera:sound') !== 'off';
 const sfx = (name) => { if (soundOn && sounds && audio.state === 'running') sounds[name](); };
 addEventListener('pointerdown', () => {
   if (!audio && window.AudioContext) { audio = new AudioContext(); sounds = makeSounds(audio); }
-  if (audio && audio.state === 'suspended') audio.resume();
+  if (audio && audio.state !== 'running') audio.resume().catch(() => {}); // الآيفون يوقفه بعد المكالمة أو القفل
 });
 
 /* ---------- الحركات: كل رسالة بدورها ---------- */
@@ -201,14 +202,14 @@ async function drain() {
     // اللاعبين يدرون إن فيه أحد يشوف ورقهم
     const came = next.you >= 0 && shown ? next.watchers.filter((n) => !shown.watchers.includes(n)) : [];
     if (came.length) toast(`${came.join(' و')} ${came.length > 1 ? 'يتابعون ويشوفون' : 'يتابع ويشوف'} ورق الكل 👁`);
-    const wasMine = shown && shown.phase === 'playing' && shown.turn === shown.you;
+    const wasMine = myTurn(shown);
     sent = false;
     shown = next;
     const dealt = ev && (ev.dealt || ev.type === 'start');
     render(dealt);
     if (dealt) sfx('deal');
     if (ev && next.phase !== 'playing' && next.phase !== 'lobby') sfx('end');
-      if (next.phase === 'playing' && next.turn === next.you && !wasMine) sfx('turn');
+      if (myTurn(next) && !wasMine) sfx('turn');
     }
   } finally {
     busy = false;
@@ -217,7 +218,10 @@ async function drain() {
 }
 // مكان اللاعب حول الطاولة من جهتك: 0 أنت، 1 يمينك، 2 قبالك، 3 يسارك
 // المتابع (you = -1) يشوفها من جهة أول مكان
-const placeOf = (seat, v) => { const n = v.seats.length, k = (seat - Math.max(v.you, 0) + n) % n; return n === 2 && k ? 2 : k; };
+// وإذا كان يلعب مكان لاعب فاصل، يشوفها من مكانه
+const seen = (v) => (v.you >= 0 ? v.you : v.cover ?? 0);
+const myTurn = (v) => !!v && v.phase === 'playing' && v.turn === (v.you >= 0 ? v.you : v.cover ?? -1);
+const placeOf = (seat, v) => { const n = v.seats.length, k = (seat - seen(v) + n) % n; return n === 2 && k ? 2 : k; };
 const spot = (seat, v) => $('seat' + placeOf(seat, v));
 const shout = (html) => { $('shout').innerHTML = html; };
 
@@ -228,7 +232,7 @@ const glide = (el, frames, ms, easing) => {
 };
 
 async function animate(v) {
-  const { ev } = v, me = ev.seat === v.you, near = ev.seat === Math.max(v.you, 0), ms = calm ? 1 : 430;
+  const { ev } = v, me = ev.seat === v.you, near = ev.seat === seen(v), ms = calm ? 1 : 430;
   // ممكن بيده ورقتين نفس الشي، فنحرك اللي ضغط عليها
   const mine = near && ($('hand').querySelector(`.played[data-card="${ev.card}"]`) || $('hand').querySelector(`[data-card="${ev.card}"]`));
   const from = (mine || spot(ev.seat, v)).getBoundingClientRect();
@@ -250,7 +254,7 @@ async function animate(v) {
     await sleep(500);
     if (ev.basra) sfx('basra');
     shout(ev.basra
-      ? `<div class="basra">تبسيرة<strong class="phrase${ev.phraseSpecial && !ev.firstBasra ? ' special' : ''}">${esc(ev.phrase || '')}</strong></div>`
+      ? `<div class="basra">تبسيرة<strong class="phrase${ev.basra > 10 ? ' special' : ''}"><bdi dir="ltr">+${ev.basra}</bdi> ${ev.basra > 10 ? 'نقطة' : 'نقاط'}</strong></div>`
       : `<div>${me ? 'أخذت' : name + ' أخذ'} ${papers(ev.count)}${under}</div>`);
     await sleep(ev.basra ? 1800 : under ? 5000 : 1200);
     const out = [{ opacity: 1 }, { transform: `${offset(spot(ev.seat, v).getBoundingClientRect())} scale(.25)`, opacity: 0.3 }];
@@ -270,7 +274,7 @@ async function animate(v) {
 /* ---------- التعبيرات ---------- */
 const REACTIONS = { laugh: ['😂', 'يضحك'], angry: ['😡', 'معصب'], finger: ['🖕', 'الإصبع الوسطى'], clap: ['👏', 'تصفيق'], cry: ['😭', 'يبكي'], cool: ['😎', 'واثق'], yawn: ['🥱', 'طفشان'], clown: ['🤡', 'مهرج'] };
 // نافذة الحسبة فوق كل شي، فالتعبير والكلام يطلعون داخلها جنب اسم اللاعب
-const faceOf = (seat) => (seat < 0 ? ($('table').hidden || $('score').open ? null : $('eye')) : $('table').hidden ? null : $('score').open ? $('scoreBody').querySelector(`[data-seat="${seat}"]`) : spot(seat, shown).querySelector('.face'));
+const faceOf = (seat) => (seat < 0 ? ($('table').hidden || $('score').open ? null : $('eye')) : $('table').hidden ? null : $('score').open ? $('scoreBody').querySelector(`[data-seat="${shown.teams ? seat % 2 : seat}"]`) : spot(seat, shown).querySelector('.face'));
 const topLayer = () => ($('score').open ? $('score') : document.body);
 function popReaction(seat, id) {
   const anchor = Object.hasOwn(REACTIONS, id) && faceOf(seat);
@@ -350,8 +354,8 @@ function render(dealt) {
   $('home').hidden = phase !== 'home';
   $('lobby').hidden = phase !== 'lobby';
   $('table').hidden = phase === 'home' || phase === 'lobby';
-  document.title = phase === 'playing' && v.turn === v.you ? 'دورك! تبسيرة' : 'تبسيرة';
-  $('chatTurn').hidden = !(phase === 'playing' && v.turn === v.you);
+  document.title = myTurn(v) ? 'دورك! تبسيرة' : 'تبسيرة';
+  $('chatTurn').hidden = !myTurn(v);
   if (phase === 'home') renderHome();
   else if (phase === 'lobby') { if ($('score').open) $('score').close(); if ($('chat').open) $('chat').close(); closeTray(); renderLobby(v); }
   else renderTable(v, dealt);
@@ -438,12 +442,12 @@ function renderTable(v, dealt) {
     el.classList.toggle('off', !s.online);
     const bits = [
       v.teams && k === 2 && !watch && 'شريكك',
-      !s.online && 'فاصل',
+      !s.online && (s.cover ? `يلعب عنه ${s.cover}` : 'فاصل'),
       i === v.dealer && 'الموزع',
       v.round > 1 && (!v.teams ? `نقاط: ${s.total}` : watch ? `نقاط فريقه: ${teamTotal(v, i)}` : k === 0 ? `نقاط فريقك: ${teamTotal(v, i)}` : k !== 2 && `فريقهم: ${teamTotal(v, i)}`),
     ].filter(Boolean);
     const backs = k && watch && v.hands ? `<div class="open" role="img" aria-label="بيده: ${v.hands[i].map(cardName).join('، ') || 'ولا ورقة'}">${v.hands[i].map((c) => `<div class="card" aria-hidden="true">${cardSVG(c)}</div>`).join('')}</div>` : k ? `<div class="backs">${`<div class="card">${BACK_SVG}</div>`.repeat(s.cards)}</div>` : '';
-    el.innerHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${b}</small>`).join('')}</div>`;
+    el.innerHTML = `${backs}<span class="face f${v.teams ? i % 2 : i}" aria-hidden="true">${esc([...s.name][0])}</span><div class="tag"><div class="name"><b>${!k && watch && myTurn(v) ? `دورك مكان ${esc(s.name)}` : k || watch ? esc(s.name) : turn ? 'دورك، اختر ورقة' : 'أنت'}</b>${wonCards(s.basra)}</div>${bits.map((b) => `<small>${esc(b)}</small>`).join('')}</div>`;
   }
   const f = v.floor, first = f.count - f.up.length;
   const backs = Math.min(f.hidden, 4 - f.up.length);
@@ -461,15 +465,20 @@ function renderWatch(v) {
   $('watchCode').textContent = v.code;
 }
 function renderHand(v, dealt) {
-  const can = v.phase === 'playing' && v.turn === v.you && !sent;
+  const can = myTurn(v) && !sent, helping = v.you < 0 && v.cover != null;
+  const away = v.you < 0 && !helping && v.phase === 'playing' ? v.seats.findIndex((s) => !s.bot && !s.online && !s.cover) : -1;
+  $('coverBtn').hidden = away < 0;
+  $('coverBtn').dataset.seat = away;
+  if (away >= 0) $('coverBtn').textContent = `${v.seats[away].name} فصل، العب مكانه`;
   $('hand').classList.toggle('dealt', !!dealt);
-  $('hand').classList.toggle('watch', v.you < 0);
-  if (v.you < 0) { // ورق اللي تحت
+  $('hand').classList.toggle('watch', v.you < 0 && !helping);
+  if (v.you < 0 && !helping) { // ورق اللي تحت
     const cards = v.hands ? v.hands[0] : [];
     $('hand').innerHTML = cards.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${cards.length}" disabled aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
     return;
   }
-  $('hand').innerHTML = v.hand.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${v.hand.length}" ${can ? '' : 'disabled'} aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
+  const cards = helping ? v.hands[v.cover] : v.hand;
+  $('hand').innerHTML = cards.map((c, i) => `<button class="card" data-card="${c}" style="--i:${i};--n:${cards.length}" ${can ? '' : 'disabled'} aria-label="${cardName(c)}">${cardSVG(c)}</button>`).join('');
 }
 const SCORE_COLS = [['jacks', 'أولاد'], ['aces', 'أكك'], ['ten', '<bdi dir="ltr">10♦</bdi>'], ['two', '<bdi dir="ltr">2♣</bdi>'], ['last', 'آخر شيلة'], ['basra', 'تبسيرة']];
 // عداد قفل الغرفة بعد ما يخلص القيم
@@ -486,7 +495,7 @@ function renderScore(v) {
   if (v.phase === 'playing') { if (d.open) d.close(); return; }
   const teamName = (t) => (v.you < 0 ? `${v.seats[t].name} و${v.seats[t + 2].name}` : t === v.you % 2 ? 'فريقك' : 'ضدك');
   const won = v.teams ? v.you >= 0 && v.winners.includes(v.you % 2) : v.winners.includes(v.you);
-  const names = v.winners.map((i) => v.teams ? teamName(i) : (i === v.you ? 'أنت' : v.seats[i].name));
+  const names = v.winners.map((i) => v.seats[i].name);
   $('scoreTitle').textContent = !end ? `خلص الراوند ${v.round}`
     : v.teams ? (won ? `مبروك، فزت مع ${v.seats[(v.you + 2) % 4].name}!` : `الفايزين ${names.join(' و')}`)
     : won ? 'مبروك، فزت!' : `الفايز ${names[0]}`;
@@ -507,7 +516,7 @@ function renderScore(v) {
   };
   const team = (t) => {
     const other = cellsOf(t + 2);
-    return `<tr class="team"><td>${esc(teamName(t))}</td>${tds(cellsOf(t).map((c, n) => c + other[n]))}</tr>`;
+    return `<tr data-seat="${t}" class="team"><td>${esc(teamName(t))}</td>${tds(cellsOf(t).map((c, n) => c + other[n]))}</tr>`;
   };
   $('scoreBody').innerHTML = v.teams ? [0, 1].sort((a, b) => teamTotal(v, b) - teamTotal(v, a)).map(team).join('') : byScore.map(row).join('');
   $('toLobby').hidden = !(end && host);
@@ -532,8 +541,7 @@ function enter(roomCode, watch) {
     const roomCodeClean = String(roomCode).toUpperCase();
     // استرجع رمز هذا اللاعب لهذه الغرفة تحديدًا، حتى بعد تحديث الصفحة أو فتح الرابط مجددًا.
     const savedToken = watch ? (store.get(`tabseera:watch:${roomCodeClean}`) || store.get(`tabseera:watch:${roomCodeClean}`, 'sessionStorage')) : (store.get(`tabseera:${roomCodeClean}`, 'sessionStorage') || store.get(`tabseera:${roomCodeClean}`));
-    if (watch) { watching = true; askWatch = true; }
-    send({ t: 'join', code: roomCodeClean, name, watch: !!watch, ...(savedToken ? { token: savedToken, ...(!watch && { resume: 'hard' }) } : {}) });
+    send({ t: 'join', code: roomCodeClean, name, watch: !!watch, ...(savedToken && { token: savedToken }) });
   } else {
     send({ t: 'create', name });
   }
@@ -547,6 +555,7 @@ const byCode = (watch) => {
 };
 $('joinBtn').addEventListener('click', () => byCode(false));
 $('watchBtn').addEventListener('click', () => byCode(true));
+$('coverBtn').addEventListener('click', () => send({ t: 'cover', seat: Number($('coverBtn').dataset.seat) }));
 $('sitBtn').addEventListener('click', () => send({ t: 'sit' }));
 $('eye').addEventListener('click', () => $('watch').showModal());
 $('watchCopy').addEventListener('click', async () => {
@@ -569,7 +578,8 @@ $('mode').addEventListener('click', (e) => {
 $('chatForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const text = $('chatText').value.trim(), btn = $('chatForm').querySelector('button');
-  if (!text || btn.disabled || !isOpen()) return;
+  if (!text || btn.disabled) return;
+  if (!isOpen()) { toast('ما فيه اتصال، لحظة وجرب مرة ثانية'); return; }
   send({ t: 'chat', text });
   $('chatText').value = '';
   btn.disabled = true; // السيرفر ما يقبل أسرع من نص ثانية
@@ -578,6 +588,8 @@ $('chatForm').addEventListener('submit', (e) => {
 $('chatClose').addEventListener('click', () => $('chat').close());
 $('chat').addEventListener('click', (e) => { if (e.target === $('chat')) $('chat').close(); });
 $('score').addEventListener('cancel', (e) => e.preventDefault());
+// زر الرجوع بالجوال يقدر يسكرها غصب، ومن دونها ما فيه زر يبدأ الراوند الجاي
+$('score').addEventListener('close', () => { if (shown && !$('table').hidden && shown.phase !== 'playing' && !$('score').open) renderScore(shown); });
 $('chairs').addEventListener('click', (e) => {
   const b = e.target.closest('[data-kick]');
   if (b) { send({ t: 'kick', seat: Number(b.dataset.kick) }); return; }

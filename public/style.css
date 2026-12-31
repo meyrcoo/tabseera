@@ -120,6 +120,8 @@ body:has(.screen:not([hidden])){background:radial-gradient(90% 60% at 50% 22%,va
 @keyframes ring{to{transform:scale(1.7);opacity:0}}
 .off .face{background:#6b5d5a}
 .off .tag{background:#4a3a38;color:#fff}
+.off.turn .tag{background:var(--gold);color:var(--ink)}
+#pileInfo:empty{display:none}
 #mine{position:relative;background:var(--black);padding:8px 12px calc(14px + env(safe-area-inset-bottom));display:grid;gap:10px;justify-items:center}
 #bar{position:relative;display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;max-width:520px}
 #seat0{display:flex;align-items:center;gap:8px}

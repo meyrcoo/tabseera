@@ -11,7 +11,7 @@ const REACT_GAP = 600;
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const BOT_NAMES = ['بو سالم', 'أم خالد', 'بو ناصر', 'أم فهد'];
 
-const cleanName = (v) => String(v ?? '').replace(/[\p{C}<>]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 14);
+const cleanName = (v) => [...String(v ?? '').replace(/[\p{C}<>]/gu, '').replace(/\s+/g, ' ').trim()].slice(0, 14).join('').trim();
 const cleanText = (v) => [...String(v ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}‪-‮⁦-⁩]/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, CHAT_MAX).join('');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // رقم الصوت: ثابت لنفس الشخص، وما يكشف هويته الحقيقية
@@ -21,6 +21,14 @@ const RTC = ['on', 'off', 'hello', 'offer', 'answer'];
 /* ---------- الغرفة ---------- */
 // مكان اللاعب: pid هويته، conn اتصاله الحالي (null يعني فاصل)
 const online = (s) => !!(s && s.conn);
+// متابع يلعب مكان لاعب فاصل: cover هو pid المتابع
+const coverOf = (room, pid) => (pid ? room.seats.findIndex((s) => s && s.cover === pid) : -1);
+// يرجع المكان لصاحبه أول ما يرجع، أو يخلص القيم، أو يطلع المتابع
+function tidyCovers(room) {
+  for (const s of room.seats) {
+    if (s && s.cover && (s.bot || online(s) || !room.game || room.game.phase === 'gameEnd' || !room.watchers.some((w) => w.pid === s.cover))) delete s.cover;
+  }
+}
 const seatOf = (room, conn) => room.seats.findIndex((s) => s && s.conn === conn);
 // صاحب الغرفة يبقى هو نفسه لو تبدلت الأماكن. إذا فصل ينوب عنه أول متصل، وإذا طلع تنتقل له
 function hostSeat(room) {
@@ -73,12 +81,12 @@ function watch(room, conn, { name, token }) {
 }
 
 // me = -1 للمتابع
-function viewFor(room, me, ev, closeAfter) {
-  const g = room.game;
+function viewFor(room, me, ev, closeAfter, watcher) {
+  const g = room.game, cover = watcher ? coverOf(room, watcher.pid) : -1;
   const v = {
     t: 'state', code: room.code, you: me, watchers: room.watchers.map((w) => w.name), host: hostSeat(room), mode: room.mode, teams: room.mode === '2v2', phase: g ? g.phase : 'lobby',
     seats: room.seats.map((s, i) => s && {
-      name: s.name, bot: s.bot, online: s.bot || online(s),
+      name: s.name, bot: s.bot, online: s.bot || online(s), cover: (s.cover && room.watchers.find((w) => w.pid === s.cover)?.name) || null,
       cards: g ? g.hands[i].length : 0, basra: g ? g.basra[i] : [], total: g ? g.totals[i] : 0,
     }),
   };
@@ -90,7 +98,7 @@ function viewFor(room, me, ev, closeAfter) {
   if (g.phase !== 'playing') Object.assign(v, { scores: g.scores, winners: g.winners() });
   // بعد ما يخلص القيم: كم باقي وتنقفل الغرفة إذا ما صار شي
   if (g.phase === 'gameEnd' && closeAfter && room.touched) v.closeIn = Math.max(0, room.touched + closeAfter - Date.now());
-  if (me < 0) v.hands = g.hands;
+  if (me < 0) { v.hands = g.hands; v.cover = cover < 0 ? null : cover; }
   if (ev) v.ev = ev.type === 'play' && ev.seat !== me ? { ...ev, revealed: [] } : ev;
   return v;
 }
@@ -195,6 +203,7 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
       }
       if (ev === false) return;
       hostSeat(room);
+      tidyCovers(room);
       room.v = base.v + 1;
       if (!quiet) room.touched = Date.now();
       const json = JSON.stringify(room);
@@ -255,7 +264,7 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
         if (ws.log) send(ws, { t: 'chatlog', list: ws.log.map((c) => ({ name: c.name, text: c.text, watch: c.watch, mine: c.pid === s.pid })) });
         ws.log = null;
       }
-      send(ws, viewFor(room, at, ev, closeAfter));
+      send(ws, viewFor(room, at, ev, closeAfter, watcher));
     }
     schedule(l, ev);
   }
@@ -279,12 +288,17 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
     const { room } = l, g = room.game;
     if (!g || g.phase !== 'playing' || hostSeat(room) < 0) return;
     const s = room.seats[g.turn];
-    if (online(s)) return;
+    if (online(s) || s.cover) return;
     let wait = fast ? 1 : 1600 + randomInt(800);
     if (!fast && ev) wait += (ev.takes ? 1700 : 0) + (ev.revealed && ev.revealed.length ? 4000 : 0) + (ev.dealt || ev.type === 'start' ? 900 : 0);
     if (!s.bot) wait = Math.max(wait, OFFLINE_WAIT - (Date.now() - s.leftAt));
     l.timer = setTimeout(() => {
-      update(l, (now) => (now.v === room.v ? now.game.play(now.game.turn, now.game.botCard(now.game.turn)) : false), true).catch((e) => {
+      update(l, (now) => {
+        if (now.v !== room.v) return false;
+        const played = now.game.play(now.game.turn, now.game.botCard(now.game.turn));
+        if (now.game.phase === 'gameEnd') now.touched = Date.now(); // عداد القفل يبدأ من نهاية القيم
+        return played;
+      }, true).catch((e) => {
         console.error('bot:', e.message);
         if (local.get(l.code) === l && l.room === room) l.timer = setTimeout(() => schedule(l), 2000);
       });
@@ -390,7 +404,7 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
       if (!RTC.includes(m.k) || (sdp !== undefined && (!to || typeof sdp !== 'string' || sdp.length > 20000))) return undefined;
       return store.publish(l.code, { k: 'rtc', pid, kind: m.k, to, sdp });
     }
-    if (!Object.hasOwn(moves, m.t) && m.t !== 'react' && m.t !== 'chat' && m.t !== 'sit') return undefined;
+    if (!Object.hasOwn(moves, m.t) && m.t !== 'react' && m.t !== 'chat' && m.t !== 'sit' && m.t !== 'cover') return undefined;
     if (!l) throw new Error('مو داخل غرفة');
     ws.active = Date.now();
     if (m.t === 'react') {
@@ -414,6 +428,22 @@ function createHub({ store, fast = false, renewAfter = 0, idleAfter = 0, maxHour
         const [{ name }] = room.watchers.splice(w, 1);
         sit(room, ws.conn, { name });
         return undefined;
+      });
+    }
+    if (m.t === 'cover') { // متابع يكمل مكان لاعب فصل
+      return update(l, (room) => {
+        const w = room.watchers.find((x) => x.conn === ws.conn), s = Number.isInteger(m.seat) && room.seats[m.seat];
+        if (!w || !s || !room.game || room.game.phase === 'gameEnd' || s.bot || online(s) || s.cover) throw new Error('المكان ما هو فاضي الحين');
+        for (const x of room.seats) if (x && x.cover === w.pid) delete x.cover;
+        s.cover = w.pid;
+        return undefined;
+      });
+    }
+    if (ws.watcher && m.t === 'play') {
+      return update(l, (room) => {
+        const at = coverOf(room, pid);
+        if (at < 0) throw new Error('أنت متابع، ما تقدر تلعب');
+        return moves.play(room, at, m);
       });
     }
     if (ws.watcher) throw new Error('أنت متابع، ما تقدر تلعب');

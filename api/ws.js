@@ -9,15 +9,17 @@ const { RedisStore } = require('../store.cjs');
 
 const redisUrl =
   process.env.TABSEERA_REDIS_KV_REST_API_URL ||
-  process.env.UPSTASH_REDIS_REST_URL;
+  process.env.UPSTASH_REDIS_REST_URL ||
+  process.env.KV_REST_API_URL;
 const redisToken =
   process.env.TABSEERA_REDIS_KV_REST_API_TOKEN ||
-  process.env.UPSTASH_REDIS_REST_TOKEN;
+  process.env.UPSTASH_REDIS_REST_TOKEN ||
+  process.env.KV_REST_API_TOKEN;
 
 const server = http.createServer((req, res) =>
   res.writeHead(426, { 'Content-Type': 'text/plain' }).end('WebSocket only')
 );
-const wss = new WebSocketServer({ server, maxPayload: 2048 });
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
 if (redisUrl && redisToken) {
   const hub = createHub({

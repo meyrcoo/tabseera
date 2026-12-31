@@ -73,6 +73,7 @@ try { document.documentElement.dataset.theme = localStorage.getItem('tabseera:th
     <div id="bar"><div id="seat0"></div><button class="icon tool" data-chat aria-label="الشات" title="الشات"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4Z"/><path d="M8 9.500h8M8 12.500h5"/></svg></button><button id="trayBtn" class="icon tool" aria-expanded="false" aria-controls="tray" aria-label="عبّر" title="عبّر">😂</button>
     <div id="tray" class="tray" role="group" aria-label="التعبيرات" hidden></div>
     </div>
+    <button id="coverBtn" class="main big" hidden></button>
     <div id="hand"></div>
   </section>
 </main>
@@ -118,7 +119,7 @@ try { document.documentElement.dataset.theme = localStorage.getItem('tabseera:th
     <li>النقاط تنجمع من راوند لراوند، واللي يوصل 252 أول ياخذ القيم. إذا وصلتوا بنفس الراوند يفوز الأعلى.</li>
     <li>طور 2v2: شريكك يجلس مقابلك، ونقاطكم تنجمع. ورق كل واحد يبقى له.</li>
     <li>طور 1v1: نفس القوانين بين لاعبين. كل راوند 12 توزيعة بدل 6، والتوزيع مرة عليك ومرة على خصمك.</li>
-    <li>أصحابك يقدرون يتابعون القيم بالرمز أو الرابط. المتابع يشوف ورق الكل ويكتب بالشات، وزر العين يبين لكم من يتابع. إذا فصل لاعب، يظل مكانه محفوظ ويقدر يرجع يكمل إذا عاد للغرفة.</li>
+    <li>أصحابك يقدرون يتابعون القيم بالرمز أو الرابط. المتابع يشوف ورق الكل ويكتب بالشات، وزر العين يبين لكم من يتابع. إذا فصل لاعب، يقدر متابع يكمل مكانه لين يرجع أو ينتهي القيم.</li>
   </ul>
   <p class="credit">رسم الورق: <bdi>Chris Aguilar</bdi>، برخصة <a href="cards/COPYING.LESSER.txt" target="_blank" rel="noopener">LGPL</a>.</p>
   <form method="dialog"><button class="main big">فهمت</button></form>

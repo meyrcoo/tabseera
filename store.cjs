@@ -26,6 +26,7 @@ class MemoryStore {
     const r = this.rooms.get(code);
     if ((r ? r.v : 0) !== before) return false;
     if (!r && this.rooms.size >= MAX_ROOMS) throw new Error('الغرف كلها مليانة، جرب بعد شوي');
+    if (!r) this.chats.delete(code); // شات غرفة قديمة بنفس الرمز
     this.rooms.set(code, { v: before + 1, json, until: Date.now() + ROOM_TTL * 1000 });
     this.publish(code, msg);
     return true;
@@ -90,14 +91,15 @@ elseif typ == 'string' then
   end
 end
 if v ~= ARGV[1] then return 0 end
+if v == '0' then redis.call('DEL', KEYS[2]) end
 if typ ~= 'none' and typ ~= 'hash' then redis.call('DEL', KEYS[1]) end
 redis.call('HSET', KEYS[1], 'v', ARGV[2], 'json', ARGV[3])
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 redis.call('EXPIRE', KEYS[2], ARGV[4])
 local id = redis.call('INCR', KEYS[4])
-local item = cjson.encode({id=id, msg=cjson.decode(ARGV[5])})
+local item = '{"id":' .. id .. ',"msg":' .. ARGV[5] .. '}'
 redis.call('LPUSH', KEYS[3], item)
-redis.call('LTRIM', KEYS[3], 0, 499)
+redis.call('LTRIM', KEYS[3], 0, 199)
 redis.call('EXPIRE', KEYS[3], ARGV[4])
 redis.call('EXPIRE', KEYS[4], ARGV[4])
 return 1`;
@@ -112,9 +114,9 @@ end
 if v ~= ARGV[1] then return 0 end
 redis.call('DEL', KEYS[1], KEYS[2])
 local id = redis.call('INCR', KEYS[4])
-local item = cjson.encode({id=id, msg=cjson.decode(ARGV[2])})
+local item = '{"id":' .. id .. ',"msg":' .. ARGV[2] .. '}'
 redis.call('LPUSH', KEYS[3], item)
-redis.call('LTRIM', KEYS[3], 0, 499)
+redis.call('LTRIM', KEYS[3], 0, 199)
 redis.call('EXPIRE', KEYS[3], ARGV[3])
 redis.call('EXPIRE', KEYS[4], ARGV[3])
 return 1`;
@@ -123,20 +125,29 @@ redis.call('RPUSH', KEYS[1], ARGV[1])
 redis.call('LTRIM', KEYS[1], ARGV[2], -1)
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 local id = redis.call('INCR', KEYS[3])
-local item = cjson.encode({id=id, msg=cjson.decode(ARGV[4])})
+local item = '{"id":' .. id .. ',"msg":' .. ARGV[4] .. '}'
 redis.call('LPUSH', KEYS[2], item)
-redis.call('LTRIM', KEYS[2], 0, 499)
+redis.call('LTRIM', KEYS[2], 0, 199)
 redis.call('EXPIRE', KEYS[2], ARGV[3])
 redis.call('EXPIRE', KEYS[3], ARGV[3])
 return 1`;
 const EVENT = `
 local id = redis.call('INCR', KEYS[2])
-local item = cjson.encode({id=id, msg=cjson.decode(ARGV[1])})
+local item = '{"id":' .. id .. ',"msg":' .. ARGV[1] .. '}'
 redis.call('LPUSH', KEYS[1], item)
-redis.call('LTRIM', KEYS[1], 0, 499)
+redis.call('LTRIM', KEYS[1], 0, 199)
 redis.call('EXPIRE', KEYS[1], ARGV[2])
 redis.call('EXPIRE', KEYS[2], ARGV[2])
 return id`;
+// الأحداث الجديدة بس. لو رقم الأحداث رجع من البداية (انتهت مدته) نبدأ معه من جديد
+const POLL = `
+local seq = tonumber(redis.call('GET', KEYS[2]) or '0')
+local cursor = tonumber(ARGV[1])
+if seq == cursor then return {} end
+if seq < cursor then cursor = 0 end
+local out = redis.call('LRANGE', KEYS[1], 0, seq - cursor - 1)
+table.insert(out, 1, tostring(seq))
+return out`;
 const BEAT = `
 local mine = tonumber(ARGV[1])
 local typ = redis.call('TYPE', KEYS[1]).ok
@@ -231,9 +242,13 @@ class RedisStore {
     const key = room(code);
     let channel = this.subs.get(key);
     if (!channel) {
-      const seq = Number(await this.db.get(eventSeq(code)) || 0);
-      channel = { fns: new Set(), cursor: seq, timer: null, busy: false, lastError: '' };
+      channel = { fns: new Set(), cursor: 0, timer: null, busy: false, lastError: '' };
       this.subs.set(key, channel);
+      channel.ready = this.db.get(eventSeq(code)).then((seq) => { channel.cursor = Number(seq) || 0; });
+    }
+    try { await channel.ready; } catch (e) {
+      if (this.subs.get(key) === channel) this.subs.delete(key);
+      throw e;
     }
     channel.fns.add(fn);
 
@@ -242,13 +257,15 @@ class RedisStore {
         if (channel.busy || !channel.fns.size) return;
         channel.busy = true;
         try {
-          const rows = await this.db.lrange(events(code), 0, 499);
+          const rows = await this.db.eval(POLL, [events(code), eventSeq(code)], [channel.cursor]) || [];
+          const seq = rows.length ? Number(rows[0]) : channel.cursor;
+          if (seq < channel.cursor) channel.cursor = 0;
           const batch = [];
-          for (const raw of rows || []) {
+          for (const raw of rows.slice(1)) {
             try {
               const item = typeof raw === 'string' ? JSON.parse(raw) : raw;
               if (Number(item.id) > channel.cursor) batch.push(item);
-            } catch {}
+            } catch (e) { console.error('room event:', e.message); }
           }
           batch.sort((a, b) => Number(a.id) - Number(b.id));
           for (const item of batch) {
@@ -257,6 +274,7 @@ class RedisStore {
               try { listener(item.msg); } catch (e) { console.error('room listener:', e.message); }
             }
           }
+          channel.cursor = Math.max(channel.cursor, seq);
           channel.lastError = '';
         } catch (e) {
           const message = e?.message || String(e);
